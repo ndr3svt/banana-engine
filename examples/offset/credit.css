@@ -5,10 +5,33 @@ html.fill body {
 #joining:not([hidden]) {
   background: #eceadf;
 }
-#joining > *,
+#joining > span {
+  width: 76px;
+  height: 20px;
+  padding: 0;
+  background:
+    radial-gradient(circle at 10px, #1482d6 8px, #1482d600 9px),
+    radial-gradient(circle at 38px, #ff488c 8px, #ff488c00 9px),
+    radial-gradient(circle at 66px, #ffbe14 8px, #ffbe1400 9px);
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 0;
+  animation: inking 1.1s ease-in-out infinite alternate;
+}
+#joining > span::before {
+  content: none;
+}
+#joining > small,
+#joining > button,
+#load-warning,
 #hint,
 .fill #out {
   display: none;
+}
+@keyframes inking {
+  from {
+    opacity: 0.35;
+  }
 }
 #credit {
   position: fixed;
