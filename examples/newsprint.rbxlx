@@ -1,0 +1,3326 @@
+<roblox version="4">
+<Item class="Workspace" referent="Workspace"><Properties><string name="Name">Workspace</string><float name="Gravity">0</float></Properties></Item>
+<Item class="Players" referent="Players"><Properties><string name="Name">Players</string><bool name="CharacterAutoLoads">false</bool></Properties></Item>
+<Item class="Lighting" referent="Lighting"><Properties><string name="Name">Lighting</string><Color3 name="Ambient"><R>1</R><G>1</G><B>1</B></Color3><Color3 name="OutdoorAmbient"><R>1</R><G>1</G><B>1</B></Color3><float name="Brightness">0</float><float name="EnvironmentDiffuseScale">0</float><float name="EnvironmentSpecularScale">0</float><float name="ExposureCompensation">0</float><bool name="GlobalShadows">false</bool></Properties>
+<Item class="ColorGradingEffect" referent="Print"><Properties><string name="Name">Print</string><token name="TonemapperPreset">1</token></Properties></Item></Item>
+<Item class="StarterPlayer" referent="StarterPlayer"><Properties><string name="Name">StarterPlayer</string></Properties>
+<Item class="StarterPlayerScripts" referent="Scripts"><Properties><string name="Name">StarterPlayerScripts</string></Properties>
+<Item class="LocalScript" referent="Game"><Properties><string name="Name">Game</string><ProtectedString name="Source"><![CDATA[local GuiService = game:GetService("GuiService")
+local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local Bodies = require(script.Bodies)
+local Dial = require(script.Dial)
+local Motion = require(script.Motion)
+local Plates = require(script.Plates)
+local Press = require(script.Press)
+local Reel = require(script.Reel)
+local Room = require(script.Room)
+local Rules = require(script.Rules)
+local Shapes = require(script.Shapes)
+local View = require(script.View)
+
+local CELL = 4
+local CLOSE = 4.2
+local DEAD, HOME = Rules.DEAD, Rules.HOME
+local UP, STEP = Rules.UP, Rules.STEP
+local THIRD = View.THIRD
+
+local camera = Workspace.CurrentCamera
+local center = Motion.center
+local selves = { Motion.new(1), Motion.new(2), Motion.new(3) }
+local room = Room.new()
+local play = {
+  phase = "load",
+  number = 0,
+  time = 0,
+  enter = 0,
+  leave = 0,
+  wait = 0,
+  open = false,
+  latch = 0,
+  gate = 0,
+  lay = { 1, 1, 1 },
+  history = {},
+  homes = {},
+  patches = {},
+}
+local sight = {
+  turn = 0,
+  toward = 0,
+  yaw = 0,
+  pitch = 0,
+  lookYaw = 0,
+  lookPitch = 0,
+  at = Vector3.zero,
+  span = 12,
+  zoom = 1,
+  near = 1,
+  eye = Vector3.zero,
+}
+local panel = {}
+local dial
+
+local function ease(k)
+  k = math.clamp(k, 0, 1)
+  return k * k * (3 - 2 * k)
+end
+
+local function aspect()
+  local size = camera.ViewportSize
+  return math.max(0.3, size.X / math.max(1, size.Y))
+end
+
+local function busy()
+  for _, self in selves do
+    if self:busy() then
+      return true
+    end
+  end
+  return false
+end
+
+local function redraw()
+  Reel.plate(play.made, play.plate, play.number, play.patches)
+  room:fill(play.made)
+  room:gate(play.open)
+end
+
+local function arrived(ink)
+  play.homes[ink] = true
+end
+
+local function gates()
+  local open = Rules.held(play.made, play.rules)
+  if open ~= play.open then
+    play.open = open
+    play.latch = 0.16
+  end
+end
+
+local function open(number, again)
+  play.plate = Shapes.plate(Plates[number])
+  play.made = Rules.level(play.plate)
+  play.rules = Rules.waiting(play.made)
+  play.homes, play.patches, play.history = {}, {}, {}
+  play.open, play.latch, play.gate = false, 0, 0
+  play.buffer, play.rub = nil, nil
+  local first = play.number == 0
+  play.enter = if again then 0.7 elseif first then -0.8 else 0
+  play.leave = 0
+  play.phase = "enter"
+  play.number = number
+  local want = ({ 0, 2, 1 })[play.plate.roll + 1]
+  local turns = math.round(sight.toward / THIRD)
+  while turns % 3 ~= want do
+    turns += 1
+  end
+  sight.toward = turns * THIRD
+  sight.facing = View.facing(play.made, sight.toward)
+  for _, self in selves do
+    self:place(center(play.made, play.made.start))
+  end
+  if first then
+    sight.turn = sight.toward
+    sight.at = center(play.made, play.made.start)
+    sight.span = View.span(sight.facing, aspect()) / 2.6
+    play.paper, play.edge = unpack(Press.STOCK[play.plate.stock])
+  end
+  redraw()
+end
+
+local function go(number, again)
+  if play.phase == "leave" and play.next then
+    return
+  end
+  if again or play.phase == "enter" then
+    open(number, again)
+  else
+    play.phase = "leave"
+    play.next = number
+    for _, self in selves do
+      self.leaving = self.leaving or 0
+    end
+  end
+end
+
+local function rescue(self, state, result, direction)
+  local made = play.made
+  local ink = self.ink
+  local cell = Rules.cell(made, state)
+  local target = result.paths[ink][1] or cell
+  local under = made.near[Rules.RISE[self.floor] + 1][target]
+  local stand = cell
+  if under >= 0 and under ~= made.exit then
+    if under == made.rub then
+      made.rub = -5
+      result.selves.rub = -5
+    end
+    made.solid[under] = 7
+    stand = target
+    play.patches[under] = true
+    redraw()
+  end
+  local home = stand == made.exit
+  result.selves[ink] = if home then HOME else stand + (self.floor - 1) * made.count
+  local middle = if result.paths[ink][1]
+    then center(made, target)
+    else self:resting() + STEP[direction]
+  self:rescued(middle, center(made, stand), home)
+end
+
+local function press(direction)
+  if play.phase == "enter" then
+    play.enter += 0.3
+    return false
+  end
+  if play.phase ~= "play" then
+    return false
+  end
+  for _, self in selves do
+    if #self.queue > 1 or self:folding() then
+      return false
+    end
+  end
+  play.buffer = nil
+  dial:flash(direction, sight.toward)
+  local made = play.made
+  local was = play.rules
+  local shot = {
+    selves = was,
+    solid = table.clone(made.solid),
+    patches = table.clone(play.patches),
+  }
+  local result = Rules.press(made, was, direction)
+  local left, dying = 0, nil
+  for ink = 1, 3 do
+    if result.selves[ink] ~= DEAD then
+      left += 1
+    elseif was[ink] ~= DEAD then
+      dying = ink
+    end
+  end
+  local saved = if left == 0 then dying else nil
+  local changed = saved ~= nil or result.erased ~= nil
+  for ink, self in selves do
+    local state = was[ink]
+    if state < 0 then
+      continue
+    end
+    if ink == saved then
+      rescue(self, state, result, direction)
+      continue
+    end
+    if Rules.axis(direction) ~= Rules.axis(Rules.RISE[self.floor]) then
+      self.aim = self:aimed(STEP[direction])
+    end
+    if result.selves[ink] == state and #result.paths[ink] == 0 then
+      self:refuse(direction)
+    else
+      changed = true
+      self:follow(made, result.paths[ink], result.selves[ink], direction, result.turned[ink])
+    end
+  end
+  if result.erased then
+    play.rub = 0.2
+    local at = center(made, result.erased)
+    for ink = 1, 3 do
+      if Rules.inks(made.solid[result.erased], ink) then
+        Bodies.splash(at, UP[ink], ink, 8, 6)
+      end
+    end
+  end
+  if changed then
+    table.insert(play.history, shot)
+  end
+  play.rules = result.selves
+  gates()
+  return true
+end
+
+local function undo()
+  if play.phase ~= "play" or #play.history == 0 then
+    return
+  end
+  local shot = table.remove(play.history)
+  local made = play.made
+  local changed = next(play.patches) ~= nil or (shot.selves.rub >= 0) ~= (made.rub >= 0)
+  made.solid = shot.solid
+  made.rub = shot.selves.rub
+  play.patches = shot.patches
+  for ink, self in selves do
+    local state = shot.selves[ink]
+    if state >= 0 then
+      self:recall(center(made, Rules.cell(made, state)), Rules.floor(made, state))
+      play.homes[ink] = nil
+    end
+  end
+  play.rules = shot.selves
+  play.open = Rules.held(made, shot.selves)
+  play.rub = nil
+  if changed then
+    redraw()
+  end
+  room:gate(play.open)
+end
+
+local function onward()
+  if play.phase ~= "play" then
+    return
+  end
+  local home = false
+  for ink = 1, 3 do
+    home = home or play.rules[ink] == HOME
+  end
+  for ink = 1, 3 do
+    if home and play.rules[ink] >= 0 then
+      play.rules[ink] = DEAD
+    end
+  end
+end
+
+local KEYS = {
+  [Enum.KeyCode.W] = 1,
+  [Enum.KeyCode.E] = 2,
+  [Enum.KeyCode.D] = 3,
+  [Enum.KeyCode.S] = 4,
+  [Enum.KeyCode.A] = 5,
+  [Enum.KeyCode.Q] = 6,
+  [Enum.KeyCode.Up] = 1,
+  [Enum.KeyCode.Down] = 4,
+}
+local WORLDS = { [Enum.KeyCode.One] = 1, [Enum.KeyCode.Two] = 2, [Enum.KeyCode.Three] = 3 }
+local BUTTONS = {
+  [Enum.UserInputType.MouseButton1] = true,
+  [Enum.UserInputType.MouseButton2] = true,
+}
+local held, grip
+local touches = {}
+local fingers = 0
+
+local function toward(screen)
+  local direction = View.toward(screen, sight.toward)
+  local done = press(direction)
+  if not done then
+    play.buffer = { direction = direction, left = 0.4 }
+  end
+  return done
+end
+
+local function pointed(input)
+  if input.UserInputType == Enum.UserInputType.Touch then
+    return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+  elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+    return UserInputService:GetMouseLocation()
+  end
+  return nil
+end
+
+local function framed(at)
+  for ink = 1, 3 do
+    local from = at - Vector2.new(panel.left + (ink - 1) * panel.step, panel.top)
+    if math.min(from.X, from.Y) >= 0 and from.X <= panel.wide and from.Y <= panel.tall then
+      return ink
+    end
+  end
+  return nil
+end
+
+local function handled(input)
+  local at = pointed(input)
+  if not at then
+    return false
+  end
+  local wedge, ink = dial:wedge(at), framed(at)
+  if wedge then
+    held = { input = input, screen = View.KEYS[wedge], spent = -0.2 }
+    toward(held.screen)
+  elseif ink then
+    play.peek = input
+    play.only = ink
+  end
+  return wedge ~= nil or ink ~= nil
+end
+
+local function nearest(at, most)
+  local best
+  for ink, self in selves do
+    if self.shown and not self.leaving then
+      local spot = camera:WorldToViewportPoint((self.at + UP[self.floor] * 0.35) * CELL)
+      local away = (Vector2.new(spot.X, spot.Y) - at).Magnitude
+      if away < most then
+        best, most = ink, away
+      end
+    end
+  end
+  return best
+end
+
+local function tapped(at)
+  local ink = nearest(at, camera.ViewportSize.Y / sight.span * 0.95)
+  if ink and not (sight.focus == ink and sight.near > 2) then
+    sight.focus, sight.near = ink, CLOSE
+  else
+    sight.near = 1
+  end
+end
+
+local function zoomed(way)
+  if sight.near <= 1.01 and way > 0 then
+    sight.focus = nearest(UserInputService:GetMouseLocation(), math.huge)
+  end
+  sight.near = math.clamp(sight.near * 1.16 ^ math.clamp(way, -3, 3), 1, CLOSE * 1.3)
+end
+
+local function released(a, b)
+  return a == b or (a and a.UserInputType == b.UserInputType and not touches[a])
+end
+
+UserInputService.InputBegan:Connect(function(input)
+  local key = input.KeyCode
+  if play.phase == "load" or handled(input) then
+    return
+  end
+  if input.UserInputType == Enum.UserInputType.Touch then
+    fingers += 1
+    touches[input] = Vector2.new(input.Position.X, input.Position.Y)
+    if fingers == 1 then
+      play.tap = { at = pointed(input), time = play.time, input = input }
+    elseif fingers == 2 then
+      undo()
+    elseif fingers == 3 then
+      go(play.number, true)
+    end
+    if fingers > 1 then
+      play.tap = nil
+    end
+  elseif BUTTONS[input.UserInputType] then
+    local from = UserInputService:GetMouseLocation()
+    grip = { from = from, yaw = sight.lookYaw, pitch = sight.lookPitch }
+    play.tap = { at = from, time = play.time, input = input }
+  elseif KEYS[key] then
+    held = { key = key, screen = View.KEYS[KEYS[key]], spent = 0 }
+    toward(held.screen)
+  elseif WORLDS[key] then
+    play.only = WORLDS[key]
+  elseif key == Enum.KeyCode.Space then
+    sight.toward += THIRD
+    sight.facing = View.facing(play.made, sight.toward)
+  elseif key == Enum.KeyCode.Z or key == Enum.KeyCode.Backspace then
+    undo()
+  elseif key == Enum.KeyCode.R then
+    go(play.number, true)
+  elseif key == Enum.KeyCode.Return then
+    onward()
+  elseif key == Enum.KeyCode.N or key == Enum.KeyCode.Right then
+    go(play.number % #Plates + 1)
+  elseif key == Enum.KeyCode.P or key == Enum.KeyCode.Left then
+    go((play.number - 2) % #Plates + 1)
+  elseif key == Enum.KeyCode.Home then
+    play.number = 0
+    open(1)
+  end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+  if input.UserInputType == Enum.UserInputType.MouseWheel then
+    zoomed(input.Position.Z)
+    return
+  end
+  local from = touches[input]
+  if not from or fingers > 1 then
+    return
+  end
+  local at = Vector2.new(input.Position.X, input.Position.Y)
+  local way = at - from
+  if way.Magnitude > 12 then
+    play.tap = nil
+  end
+  if way.Magnitude > 34 and toward(Vector2.new(way.X, -way.Y).Unit) then
+    touches[input] = at
+  end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+  if touches[input] then
+    touches[input] = nil
+    fingers = math.max(0, fingers - 1)
+  end
+  if held and (held.key == input.KeyCode or released(held.input, input)) then
+    held = nil
+  end
+  if (play.peek and released(play.peek, input)) or WORLDS[input.KeyCode] then
+    play.peek, play.only = nil, nil
+  end
+  local tap = play.tap
+  if tap and released(tap.input, input) then
+    local at = if grip then UserInputService:GetMouseLocation() else tap.at
+    if play.time - tap.time < 0.7 and (at - tap.at).Magnitude < 12 then
+      tapped(tap.at)
+    end
+    play.tap = nil
+  end
+  if BUTTONS[input.UserInputType] then
+    grip = nil
+  end
+end)
+
+UserInputService.WindowFocusReleased:Connect(function()
+  held, grip = nil, nil
+  play.peek, play.only, play.tap = nil, nil, nil
+end)
+
+local function finished()
+  for ink = 1, 3 do
+    if play.rules[ink] >= 0 then
+      return false
+    end
+  end
+  return not busy()
+end
+
+local function flow(dt)
+  if play.phase == "enter" then
+    play.enter += dt * 1.15
+    if play.enter > 1.75 then
+      play.phase = "play"
+      local start = Rules.begin(play.made)
+      play.rules = start.selves
+      for ink, self in selves do
+        self:follow(play.made, start.paths[ink], start.selves[ink], nil, start.turned[ink])
+      end
+      gates()
+    end
+  elseif play.phase == "play" then
+    play.enter += dt
+    if play.buffer then
+      play.buffer.left -= dt
+      if play.buffer.left <= 0 then
+        play.buffer = nil
+      else
+        press(play.buffer.direction)
+      end
+    end
+    if held then
+      held.spent += dt
+      if held.spent > 0.24 and press(View.toward(held.screen, sight.toward)) then
+        held.spent = 0.08
+      end
+    end
+    if finished() then
+      play.phase = "done"
+      play.wait = 0
+      for ink, self in selves do
+        if play.homes[ink] then
+          Bodies.splash(center(play.made, play.made.exit), UP[self.floor], ink, 12, 8)
+        end
+      end
+    end
+  elseif play.phase == "done" then
+    play.wait += dt
+    if play.wait > 1.1 then
+      play.phase = "leave"
+      play.next = play.number % #Plates + 1
+    end
+  elseif play.phase == "leave" then
+    play.leave += dt * 1.25
+    if play.leave > 1.15 then
+      local number = play.next
+      play.next = nil
+      open(number)
+    end
+  end
+  if play.latch > 0 then
+    play.latch -= dt
+    if play.latch <= 0 then
+      room:gate(play.open)
+    end
+  end
+  if play.rub then
+    play.rub -= dt
+    if play.rub <= 0 then
+      play.rub = nil
+      redraw()
+    end
+  end
+  local open = if play.open and play.latch <= 0 then 1 else 0
+  play.gate += math.clamp(open - play.gate, -dt * 4, dt * 4)
+  for ink = 1, 3 do
+    local lay = if play.only and play.only ~= ink then 0.07 else 1
+    play.lay[ink] += (lay - play.lay[ink]) * math.min(1, dt * 14)
+  end
+  local stock = Press.STOCK[play.plate.stock]
+  play.paper = play.paper:Lerp(stock[1], math.min(1, dt * 4))
+  play.edge = play.edge:Lerp(stock[2], math.min(1, dt * 4))
+end
+
+local NOTHING = { size = 0, at = Vector3.zero, up = Vector3.yAxis, spin = 0 }
+
+local function rubber()
+  local made = play.made
+  local rub = made.rub
+  if not made.eraser or play.enter < 0.9 or play.leave > 0.3 or rub >= 0 or rub == -5 then
+    return NOTHING
+  end
+  if rub == -1 then
+    local at = center(made, made.eraser) + View.BACK * 0.06 * math.sin(play.time * 2.2)
+    return { size = 1, at = at, up = UP[1], spin = play.time * 1.1 }
+  end
+  local self = selves[-1 - rub]
+  if not self.shown or self.leaving then
+    return NOTHING
+  end
+  local up = self:pose().up
+  local at = self.at + up * (1.72 + 0.03 * math.sin(play.time * 3))
+  return { size = 0.7, at = at, up = up, spin = play.time * 1.1 }
+end
+
+local function look(dt)
+  local size = camera.ViewportSize
+  local wide = aspect()
+  local swayYaw, swayPitch = math.sin(play.time * 0.31) * 0.02, math.cos(play.time * 0.27) * 0.015
+  if UserInputService.TouchEnabled then
+    swayYaw += math.sin(play.time * 0.43) * 0.05
+    swayPitch += math.cos(play.time * 0.31) * 0.025
+  else
+    local at = UserInputService:GetMouseLocation()
+    swayYaw += math.clamp(at.X / math.max(1, size.X) * 2 - 1, -1, 1) * 0.1
+    swayPitch += math.clamp(at.Y / math.max(1, size.Y) * 2 - 1, -1, 1) * 0.06
+    if grip then
+      local way = at - grip.from
+      sight.lookYaw = math.clamp(grip.yaw - way.X / size.X * 3, -0.7, 0.7)
+      sight.lookPitch = math.clamp(grip.pitch - way.Y / size.Y * 2, -0.55, 0.55)
+      swayYaw, swayPitch = 0, 0
+    end
+  end
+  if not grip then
+    sight.lookYaw *= math.exp(-dt * 3.2)
+    sight.lookPitch *= math.exp(-dt * 3.2)
+  end
+  sight.turn += (sight.toward - sight.turn) * math.min(1, dt * 7)
+  sight.yaw += (sight.lookYaw + swayYaw - sight.yaw) * math.min(1, dt * 9)
+  sight.pitch += (sight.lookPitch + swayPitch - sight.pitch) * math.min(1, dt * 9)
+  local followed = sight.focus and selves[sight.focus]
+  if followed and (not followed.shown or followed.leaving or play.phase ~= "play") then
+    sight.near = 1
+  end
+  sight.zoom += (sight.near - sight.zoom) * math.min(1, dt * 6)
+  local close = math.clamp((sight.zoom - 1) / (CLOSE - 1), 0, 1)
+  local aim = sight.facing.at
+  if followed and followed.shown then
+    local middle = followed.at + UP[followed.floor] * 0.42
+    aim = aim:Lerp(middle, 1 - (1 - close) ^ 2)
+  end
+  local pace = if play.enter < 0 then 0.3 elseif play.enter < 1.2 then 2.6 else 5 + close * 5
+  sight.at = sight.at:Lerp(aim, math.min(1, dt * pace))
+  local span = View.span(sight.facing, wide) / sight.zoom
+  sight.span += (span - sight.span) * math.min(1, dt * pace)
+  local right, up, back = View.basis(sight.turn, sight.yaw, sight.pitch)
+  local away = sight.span / 2 / math.tan(View.LENS / 2)
+  local shift = if wide < 1 then up * 0.1 else right * 0.035 * wide + up * 0.012
+  local eye = sight.at + back * away - shift * sight.span * (1 - close)
+  camera.CameraType = Enum.CameraType.Scriptable
+  camera.FieldOfView = math.deg(View.LENS)
+  camera.CFrame = CFrame.fromMatrix(eye * CELL, right, up, back)
+  local far = (away + 24) * CELL
+  local tall = 2.3 * far * math.tan(View.LENS / 2)
+  room:hang(eye * CELL, right, up, back, far, Vector2.new(tall * wide, tall), play.paper)
+  return eye, right, up, back
+end
+
+local function lay()
+  local view = camera.ViewportSize
+  if panel.view == view then
+    return
+  end
+  panel.view = view
+  dial:layout(view)
+  panel.wide = math.round(math.clamp(view.X * 0.068, 52, 104))
+  panel.tall = math.round(panel.wide * 1.26)
+  panel.step = panel.wide + 6
+  panel.left = math.round(dial.middle.X + dial.size * 0.435 - panel.wide - 2 * panel.step)
+  panel.top = math.round(dial.middle.Y - dial.size / 2 - panel.tall + 2)
+end
+
+local function frame(dt)
+  dt = math.min(dt, 0.05)
+  play.time += dt
+  flow(dt)
+  for _, self in selves do
+    self:step(dt, play.made, play.open, arrived)
+  end
+  local eye, right, up, back = look(dt)
+  lay()
+  local floors, lost = {}, {}
+  for ink, self in selves do
+    floors[ink] = self.floor
+    lost[ink] = play.rules[ink] == DEAD
+  end
+  dial:update(dt, sight.toward, play.plate.stock, floors, lost)
+  local ring = 0.62 * ease((play.enter - 0.5) / 0.4) * math.max(0, 1 - play.leave * 2)
+  if play.phase == "done" then
+    ring *= 1 + math.sin(math.min(1, play.wait * 2) * math.pi) * 0.5
+  end
+  local page = ease((play.enter - 0.05) / 0.6) * (1 - ease((play.leave - 0.35) / 0.6))
+  Reel.frame({
+    numbers = {
+      play.time,
+      play.enter,
+      play.leave,
+      play.gate,
+      if play.open then 1 else 0,
+      ring,
+      page,
+      sight.yaw,
+      sight.pitch,
+      View.LENS,
+    },
+    eye = eye,
+    right = right,
+    up = up,
+    back = back,
+    paper = play.paper,
+    edge = play.edge,
+    homes = play.homes,
+    lay = play.lay,
+    panel = {
+      dial.middle.X,
+      dial.middle.Y,
+      dial.size,
+      panel.left,
+      panel.top,
+      panel.wide,
+      panel.step,
+      panel.tall,
+    },
+    rubber = rubber(),
+    selves = selves,
+  })
+end
+
+dial = Dial.new(
+  Players.LocalPlayer:WaitForChild("PlayerGui"),
+  UserInputService.KeyboardEnabled or not UserInputService.TouchEnabled
+)
+for _, swatch in dial.swatches do
+  swatch.Visible = false
+end
+Lighting.GlobalShadows = false
+Workspace.Gravity = 0
+open(1)
+RunService:BindToRenderStep("Newsprint", Enum.RenderPriority.Camera.Value + 1, frame)
+]]></ProtectedString></Properties>
+<Item class="ModuleScript" referent="Actor"><Properties><string name="Name">Actor</string><ProtectedString name="Source"><![CDATA[local Press = require(script.Parent.Press)
+
+local Actor = {}
+Actor.__index = Actor
+
+local CELL = 4
+local GROWN = 1.04
+
+local PIECES = {
+  { kind = "ball", size = Vector3.new(0.4, 0.34, 0.35), at = Vector3.new(0, 0.28, 0), bob = true },
+  { kind = "ball", size = Vector3.new(0.38, 0.38, 0.34), at = Vector3.new(0, 0.4, 0), bob = true },
+  {
+    kind = "ball",
+    size = Vector3.new(0.39, 0.39, 0.39),
+    at = Vector3.new(0.02, 0.66, 0),
+    bob = true,
+  },
+  {
+    kind = "ball",
+    size = Vector3.new(0.13, 0.24, 0.13),
+    at = Vector3.new(0.01, 0.1, 0.09),
+    leg = 1,
+  },
+  {
+    kind = "ball",
+    size = Vector3.new(0.13, 0.24, 0.13),
+    at = Vector3.new(0.01, 0.1, -0.09),
+    leg = -1,
+  },
+  {
+    kind = "flat",
+    size = Vector3.new(0.17, 0.1, 0.03),
+    at = Vector3.new(-0.17, 0.5, 0),
+    tail = 0.1,
+  },
+  {
+    kind = "flat",
+    size = Vector3.new(0.17, 0.085, 0.03),
+    at = Vector3.new(-0.3, 0.485, 0),
+    tail = 0.24,
+  },
+  {
+    kind = "flat",
+    size = Vector3.new(0.17, 0.07, 0.03),
+    at = Vector3.new(-0.43, 0.47, 0),
+    tail = 0.38,
+  },
+}
+local EYES = {
+  {
+    kind = "ball",
+    size = Vector3.new(0.09, 0.11, 0.1),
+    at = Vector3.new(0.175, 0.69, 0.085),
+    bob = true,
+  },
+  {
+    kind = "ball",
+    size = Vector3.new(0.09, 0.11, 0.1),
+    at = Vector3.new(0.175, 0.69, -0.085),
+    bob = true,
+  },
+}
+
+local function plain(parent, color)
+  local part = Instance.new("Part")
+  part.Anchored = true
+  part.CanCollide = false
+  part.CanQuery = false
+  part.CanTouch = false
+  part.CastShadow = false
+  part.Material = Enum.Material.SmoothPlastic
+  part.Color = color
+  part.Parent = parent
+  return part
+end
+Actor.plain = plain
+
+local function built(parent, pieces, color)
+  local parts = {}
+  for _, piece in pieces do
+    local part = plain(parent, color)
+    if piece.kind == "ball" then
+      local mesh = Instance.new("SpecialMesh")
+      mesh.MeshType = Enum.MeshType.Sphere
+      mesh.Parent = part
+    end
+    table.insert(parts, part)
+  end
+  return parts
+end
+
+local function lit(model, fill, outline, clear)
+  local highlight = Instance.new("Highlight")
+  highlight.FillColor = fill
+  highlight.FillTransparency = 0
+  highlight.OutlineColor = outline
+  highlight.OutlineTransparency = clear
+  highlight.Adornee = model
+  highlight.Parent = model
+  return highlight
+end
+
+function Actor.new(ink, parent)
+  local self = setmetatable({}, Actor)
+  self.ink = ink
+  self.body = Instance.new("Model")
+  self.body.Name = "Body"
+  self.face = Instance.new("Model")
+  self.face.Name = "Face"
+  self.parts = built(self.body, PIECES, Color3.new())
+  self.eyes = built(self.face, EYES, Color3.new())
+  self.fill = lit(self.body, Color3.new(), Color3.new(), 0)
+  self.gaze = lit(self.face, Color3.new(), Color3.new(), 1)
+  self.shadow = plain(parent, Color3.new())
+  self.shadow.Shape = Enum.PartType.Cylinder
+  self.shadow.Name = "Shadow"
+  self.body.Parent = parent
+  self.face.Parent = parent
+  return self
+end
+
+function Actor:stock(stock)
+  local paper = Press.STOCK[stock][1]
+  local levels = { 0, 0, 0 }
+  levels[self.ink] = 4
+  local color = Press.struck(paper, levels)
+  for _, part in self.parts do
+    part.Color = color
+  end
+  for _, part in self.eyes do
+    part.Color = paper
+  end
+  self.fill.FillColor = color
+  self.fill.OutlineColor = paper
+  self.gaze.FillColor = paper
+  self.shadow.Color = color:Lerp(Color3.new(0.1, 0.08, 0.1), 0.35)
+end
+
+local AWAY = CFrame.new(0, -4000, 0)
+
+function Actor:hide()
+  for _, part in self.parts do
+    part.CFrame = AWAY
+  end
+  for _, part in self.eyes do
+    part.CFrame = AWAY
+  end
+  self.shadow.CFrame = AWAY
+end
+
+local function posed(parts, pieces, pose, frame, wide, tall)
+  local scale = Vector3.new(wide, tall, wide)
+  for index, piece in pieces do
+    local at = piece.at
+    if piece.leg then
+      local stride = piece.leg * math.sin(pose.run) * pose.swing
+      at += Vector3.new(stride * 0.13, math.max(0, stride) * 0.08, 0)
+    elseif piece.bob then
+      at += Vector3.new(0, math.abs(math.sin(pose.run)) * pose.swing * 0.04, 0)
+    elseif piece.tail then
+      local k = piece.tail
+      local wave = math.sin(pose.time * 5 + k * 9) * 0.12 + pose.lag * 1.2
+      at += Vector3.new(0, k * wave, k * 0.14 * math.sin(pose.time * 4.1 + k * 7))
+    end
+    parts[index].Size = piece.size * scale
+    parts[index].CFrame = frame * CFrame.new(at * scale)
+  end
+end
+
+function Actor:pose(pose)
+  local scale = pose.scale * GROWN * CELL
+  if scale < 0.05 then
+    self:hide()
+    return
+  end
+  local tall = 1 + pose.stretch - pose.squash * 0.34
+  local wide = scale / math.sqrt(tall)
+  local feet = (pose.at + pose.up * ((1 - pose.scale) * 0.5 - 0.5)) * CELL
+  local frame = CFrame.fromMatrix(feet, pose.forward, pose.up, pose.forward:Cross(pose.up))
+  posed(self.parts, PIECES, pose, frame, wide, tall * scale)
+  posed(self.eyes, EYES, pose, frame, wide, tall * scale)
+  if pose.ground and pose.foot > 0.02 then
+    local width = 0.58 * math.clamp(1 - pose.drop * 0.12, 0.35, 1) * CELL
+    self.shadow.Size = Vector3.new(0.06, width, width)
+    self.shadow.Transparency = 1 - pose.foot * 0.7
+    self.shadow.CFrame = CFrame.fromMatrix(pose.ground * CELL, pose.up, pose.forward)
+  else
+    self.shadow.CFrame = AWAY
+  end
+end
+
+return Actor
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Bodies"><Properties><string name="Name">Bodies</string><ProtectedString name="Source"><![CDATA[local Debris = game:GetService("Debris")
+local Workspace = game:GetService("Workspace")
+
+local Actor = require(script.Parent.Actor)
+local Press = require(script.Parent.Press)
+
+local Bodies = {}
+
+local CELL = 4
+local PULL = 26 * CELL
+local MOST = 90
+
+local random = Random.new(7)
+local alive = 0
+
+function Bodies.splash(at, up, ink, count, speed)
+  local side = Vector3.new(up.Z, up.X, up.Y)
+  local other = up:Cross(side)
+  for _ = 1, math.min(count, MOST - alive) do
+    local turn = random:NextNumber(0, 2 * math.pi)
+    local wide = random:NextNumber(0.1, 0.6) * speed
+    local drop = Actor.plain(Workspace, Press.INK[ink])
+    drop.Name = "Drop"
+    drop.Shape = Enum.PartType.Ball
+    drop.Size = Vector3.one * random:NextNumber(0.07, 0.17) * CELL
+    drop.CanCollide = true
+    drop.CustomPhysicalProperties = PhysicalProperties.new(1, 0.4, 0.55)
+    drop.Position = at * CELL
+    local middle = Instance.new("Attachment")
+    middle.Parent = drop
+    local pull = Instance.new("VectorForce")
+    pull.Attachment0 = middle
+    pull.ApplyAtCenterOfMass = true
+    pull.RelativeTo = Enum.ActuatorRelativeTo.World
+    pull.Force = -up * PULL * drop.Mass
+    pull.Parent = drop
+    drop.Anchored = false
+    drop.AssemblyLinearVelocity = (
+      side * math.cos(turn) * wide
+      + other * math.sin(turn) * wide
+      + up * random:NextNumber(0.4, 1) * speed
+    ) * CELL
+    alive += 1
+    drop.Destroying:Once(function()
+      alive -= 1
+    end)
+    Debris:AddItem(drop, random:NextNumber(0.9, 1.8))
+  end
+end
+
+return Bodies
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Dial"><Properties><string name="Name">Dial</string><ProtectedString name="Source"><![CDATA[local AssetService = game:GetService("AssetService")
+
+local Letters = require(script.Parent.Letters)
+local Press = require(script.Parent.Press)
+local Rules = require(script.Parent.Rules)
+local View = require(script.Parent.View)
+
+local Dial = {}
+Dial.__index = Dial
+
+local LETTERS = { "W", "E", "D", "S", "A", "Q" }
+local WHITE = Color3.new(1, 1, 1)
+local BLACK = Color3.fromHex("1b1410")
+local SIZE = 384
+local REACH = 92
+local EM = 17
+local INNER, OUTER = 24, 80
+local NARROW, WIDE = math.pi / 6 - 0.13, math.pi / 6 - 0.045
+
+local function corners(key)
+  local angle = math.atan2(View.KEYS[key].Y, View.KEYS[key].X)
+  local function corner(radius, turn)
+    return Vector2.new(math.cos(angle + turn), -math.sin(angle + turn)) * radius
+  end
+  return {
+    corner(INNER, -NARROW),
+    corner(INNER, NARROW),
+    corner(OUTER, WIDE),
+    corner(OUTER, -WIDE),
+  }
+end
+
+local function depth(points, x, y)
+  local least = math.huge
+  for index, from in points do
+    local to = points[index % #points + 1]
+    local across, down = to.X - from.X, to.Y - from.Y
+    local long = math.sqrt(across * across + down * down)
+    least = math.min(least, (across * (y - from.Y) - down * (x - from.X)) / long)
+  end
+  return least
+end
+
+local function drawn(boxes, paint)
+  local image = AssetService:CreateEditableImage({ Size = Vector2.new(SIZE, SIZE) })
+  local pixels = buffer.create(SIZE * SIZE * 4)
+  for p = 0, SIZE * SIZE - 1 do
+    buffer.writeu32(pixels, p * 4, 0xffffff)
+  end
+  local unit = SIZE / 2 / REACH
+  for _, box in boxes do
+    local left, top = math.floor((box[1] + REACH) * unit), math.floor((box[2] + REACH) * unit)
+    local right, bottom = math.ceil((box[3] + REACH) * unit), math.ceil((box[4] + REACH) * unit)
+    for y = math.max(0, top), math.min(SIZE - 1, bottom) do
+      for x = math.max(0, left), math.min(SIZE - 1, right) do
+        local alpha =
+          math.clamp(paint((x + 0.5) / unit - REACH, (y + 0.5) / unit - REACH, box), 0, 1)
+        buffer.writeu8(pixels, (y * SIZE + x) * 4 + 3, math.round(alpha * 255))
+      end
+    end
+  end
+  image:WritePixelsBuffer(Vector2.zero, image.Size, pixels)
+  return image
+end
+
+local function picture(parent, image, color)
+  local label = Instance.new("ImageLabel")
+  label.BackgroundTransparency = 1
+  label.Size = UDim2.fromScale(1, 1)
+  label.ImageContent = Content.fromObject(image)
+  label.ImageColor3 = color
+  label.Parent = parent
+  return label
+end
+
+local function letters()
+  local boxes = {}
+  for key, letter in LETTERS do
+    local at = View.KEYS[key] * Vector2.new(57, -57)
+    local box = { at.X - EM * 0.35, at.Y - EM * 0.45, at.X + EM * 0.35, at.Y + EM * 0.45 }
+    box.at = at
+    box.rows = Press.rows(Letters[letter])
+    table.insert(boxes, box)
+  end
+  local tall = Letters.top - Letters.bottom
+  local function inside(box, x, y)
+    local down = Letters.top - Letters.middle + (y - box.at.Y) / EM
+    local edges = box.rows[math.floor(down / tall * #box.rows) + 1] or {}
+    local across = (x - box.at.X) / EM + 0.5
+    for run = 1, #edges, 2 do
+      if across >= edges[run] and across < edges[run + 1] then
+        return true
+      end
+    end
+    return false
+  end
+  local third = 2 * REACH / SIZE / 3
+  return drawn(boxes, function(x, y, box)
+    local cover = 0
+    for sample = 0, 8 do
+      if inside(box, x + (sample % 3 - 1) * third, y + (sample // 3 - 1) * third) then
+        cover += 1 / 9
+      end
+    end
+    return cover
+  end)
+end
+
+function Dial.new(parent, lettered)
+  local self = setmetatable({}, Dial)
+  self.shapes = {}
+  self.wedges = {}
+  self.swatches = {}
+  self.glow = {}
+  local gui = Instance.new("ScreenGui")
+  gui.Name = "Controls"
+  gui.IgnoreGuiInset = true
+  gui.ResetOnSpawn = false
+  self.frame = Instance.new("Frame")
+  self.frame.BackgroundTransparency = 1
+  self.frame.Parent = gui
+  local box = { { -OUTER * 0.6, -OUTER - 2, OUTER * 0.6, -INNER * 0.6 } }
+  local upright = corners(1)
+  local fill = drawn(box, function(x, y)
+    return depth(upright, x, y) * 2 + 0.5
+  end)
+  local edge = drawn(box, function(x, y)
+    return (0.9 - math.abs(depth(upright, x, y))) * 2 + 0.5
+  end)
+  for key = 1, 6 do
+    self.shapes[key] = corners(key)
+    self.glow[key] = 0
+    self.wedges[key] = picture(self.frame, fill, WHITE)
+    self.wedges[key].Rotation = (key - 1) * 60
+    local line = picture(self.frame, edge, BLACK)
+    line.Rotation = (key - 1) * 60
+    line.ZIndex = 2
+  end
+  if lettered then
+    local names = picture(self.frame, letters(), BLACK)
+    names.ZIndex = 3
+  end
+  for ink = 1, 3 do
+    local swatch = Instance.new("Frame")
+    swatch.BorderSizePixel = 0
+    swatch.BackgroundColor3 = Press.INK[ink]
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 3)
+    corner.Parent = swatch
+    swatch.Parent = gui
+    self.swatches[ink] = swatch
+  end
+  gui.Parent = parent
+  return self
+end
+
+function Dial:layout(view)
+  if self.view == view then
+    return
+  end
+  self.view = view
+  local size = math.clamp(view.X * 0.15, 168, 214)
+  local margin = if view.X < view.Y then 10 else 26
+  self.size = size
+  self.middle = Vector2.new(view.X - margin - size / 2, view.Y - margin - size / 2 - 20)
+  self.frame.Size = UDim2.fromOffset(size, size)
+  self.frame.Position = UDim2.fromOffset(self.middle.X - size / 2, self.middle.Y - size / 2)
+  self.square = 34
+  self.corner = Vector2.new(
+    self.middle.X + size * OUTER / REACH / 2 - 3 * self.square - 12,
+    self.middle.Y - size / 2 - self.square - 4
+  )
+  for ink, swatch in self.swatches do
+    local across = (ink - 1) * (self.square + 6)
+    swatch.Size = UDim2.fromOffset(self.square, self.square)
+    swatch.Position = UDim2.fromOffset(self.corner.X + across, self.corner.Y)
+  end
+end
+
+function Dial:wedge(at)
+  local from = (at - self.middle) / self.size * 2 * REACH
+  for key, points in self.shapes do
+    if depth(points, from.X, from.Y) > -3 then
+      return key
+    end
+  end
+  return nil
+end
+
+function Dial:swatch(at)
+  for ink = 1, 3 do
+    local from = at - self.corner - Vector2.new((ink - 1) * (self.square + 6), 0)
+    if math.min(from.X, from.Y) >= 0 and math.max(from.X, from.Y) <= self.square then
+      return ink
+    end
+  end
+  return nil
+end
+
+function Dial:flash(direction, turn)
+  for key, screen in View.KEYS do
+    if View.toward(screen, turn) == direction then
+      self.glow[key] = 1
+    end
+  end
+end
+
+function Dial:update(dt, turn, stock, floors, lost)
+  local paper = Press.STOCK[stock][1]
+  for key, screen in View.KEYS do
+    local axis = Rules.axis(View.toward(screen, turn))
+    local color = paper
+    for ink = 1, 3 do
+      if Rules.axis(Rules.RISE[floors[ink]]) ~= axis then
+        local amount = if lost[ink] then 0.07 else 0.5 + 0.5 * self.glow[key]
+        local tint = WHITE:Lerp(Press.INK[ink], amount)
+        color = Color3.new(color.R * tint.R, color.G * tint.G, color.B * tint.B)
+      end
+    end
+    self.wedges[key].ImageColor3 = color
+    self.glow[key] = math.max(0, self.glow[key] - dt * 6)
+  end
+  for ink, swatch in self.swatches do
+    swatch.BackgroundTransparency = if lost[ink] then 0.84 else 0
+  end
+end
+
+return Dial
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Digits"><Properties><string name="Name">Digits</string><ProtectedString name="Source"><![CDATA[return {
+  top = 0.8706,
+  bottom = -0.0125,
+  [0] = {
+    width = 0.4941,
+    rows = "1:,1:188 306,1:164 331,1:148 346,1:135 360,1:124 371,1:114 381,1:106 389,1:98 397,1:92 402,1:86 409,1:80 414,1:75 419,1:71 424,1:66 428,1:62 432,1:59 436,1:56 439,1:52 442,1:49 445,1:46 448,1:44 450,1:42 452,1:39 454,1:38 457,1:36 459,1:34 461,1:32 462,1:31 464,1:29 235 259 465,1:28 222 272 466,1:27 216 278 468,1:26 213 281 468,1:25 211 283 469,1:24 209 284 470,1:23 208 286 471,1:22 208 287 472,1:22 206 288 472,1:21 206 288 473,1:21 206 289 473,1:21 205 289 474,1:20 205 289 474,2:20 204 289 474,74:19 204 289 474,3:20 204 289 474,1:21 205 289 474,1:21 206 288 473,1:21 207 287 472,1:22 209 286 472,1:23 211 283 471,1:24 214 281 471,1:24 217 278 469,1:26 221 273 469,1:27 228 266 468,1:28 466,1:29 465,1:31 463,1:32 462,1:34 460,1:36 458,1:38 456,1:41 454,1:43 451,1:46 449,1:48 446,1:51 443,1:55 439,1:58 436,1:62 432,1:66 428,1:71 424,1:76 419,1:81 413,1:87 408,1:94 401,1:100 394,1:108 387,1:117 378,1:127 368,1:139 356,1:153 341,1:169 325,1:196 298,1:",
+  },
+  [1] = {
+    width = 0.3306,
+    rows = "2:,1:161 301,1:159 301,1:156 301,1:152 301,1:149 301,1:145 301,1:141 301,1:137 301,1:131 301,1:126 301,1:119 301,1:112 301,1:105 301,1:98 301,1:88 301,1:78 301,1:66 301,1:52 301,1:34 301,17:12 301,1:12 115 119 301,1:12 110 119 301,1:12 103 119 301,1:12 96 119 301,1:12 86 119 301,1:12 75 119 301,1:12 63 119 301,1:12 46 119 301,112:119 301,2:",
+  },
+  [2] = {
+    width = 0.4941,
+    rows = "1:,1:233 277,1:187 320,1:166 340,1:150 356,1:137 369,1:126 381,1:118 390,1:109 398,1:103 405,1:97 412,1:91 418,1:86 424,1:81 429,1:77 434,1:74 438,1:70 442,1:66 446,1:63 449,1:61 452,1:58 456,1:56 458,1:54 461,1:51 463,1:49 465,1:48 467,1:46 469,1:45 471,1:43 472,1:42 474,1:41 475,1:39 234 277 476,1:38 228 284 477,1:38 224 288 478,1:36 221 291 479,1:36 218 293 479,1:34 216 295 480,1:34 214 296 481,1:33 214 298 481,1:32 212 299 481,1:32 212 299 482,3:31 211 300 482,2:30 211 300 482,1:29 211 300 482,1:29 211 300 481,3:29 211 299 481,1:29 211 298 480,1:28 211 298 479,1:28 211 297 479,1:28 211 296 478,1:28 211 295 478,1:29 211 294 477,1:29 211 292 476,1:29 211 291 475,1:29 211 290 474,1:29 211 288 472,1:30 211 287 471,1:30 211 285 471,1:30 211 283 469,1:281 468,1:279 466,1:277 464,1:274 462,1:272 460,1:269 458,1:267 456,1:264 454,1:261 451,1:258 449,1:256 447,1:252 444,1:249 442,1:246 439,1:242 436,1:239 433,1:235 430,1:231 427,1:228 424,1:223 420,1:219 416,1:215 412,1:211 409,1:208 406,1:203 401,1:199 398,1:194 393,1:190 389,1:186 386,1:182 381,1:178 377,1:172 372,1:168 369,1:164 364,1:159 360,1:155 356,1:151 351,1:146 346,1:141 342,1:137 338,1:133 333,1:129 329,1:124 324,1:121 319,1:116 315,1:112 311,1:108 306,1:104 302,1:101 298,1:96 294,1:92 289,1:89 285,1:86 281,1:82 278,1:79 274,1:76 270,1:72 266,1:70 263,1:68 259,1:64 256,1:62 253,1:59 250,1:57 247,1:54 244,1:52 476,1:50 476,1:48 476,1:46 476,1:44 476,1:42 476,1:41 476,1:39 476,1:38 476,1:37 476,1:36 476,1:35 476,1:34 476,1:33 476,3:32 476,4:31 476,9:30 476,2:",
+  },
+  [3] = {
+    width = 0.4941,
+    rows = "2:,1:189 304,1:164 327,1:145 346,1:131 359,1:119 371,1:109 381,1:100 389,1:93 396,1:86 403,1:80 409,1:74 414,1:70 419,1:65 424,1:62 428,1:58 431,1:54 435,1:51 438,1:48 441,1:46 444,1:44 446,1:41 448,1:39 451,1:38 452,1:36 454,1:34 456,1:33 458,1:31 459,1:30 460,1:29 238 258 461,1:28 224 270 462,1:28 218 276 463,1:27 214 279 464,1:26 211 282 464,1:26 209 284 465,1:25 207 286 466,1:24 206 288 466,1:24 204 289 466,1:24 204 289 467,1:24 203 290 467,1:24 202 290 467,3:24 202 291 468,2:24 202 290 467,1:24 202 289 467,1:24 202 288 466,1:287 466,1:285 466,1:283 465,1:281 464,1:277 463,1:272 462,1:267 461,1:260 460,1:249 459,1:232 457,1:199 456,1:199 454,1:199 451,1:199 449,1:199 447,1:199 444,1:199 440,1:199 436,1:199 431,1:199 426,1:199 419,1:199 411,1:199 401,1:199 388,1:199 396,1:199 405,1:199 413,1:199 420,1:199 426,1:199 431,1:199 436,1:199 440,1:199 443,1:199 446,1:199 449,1:199 452,1:199 454,1:199 456,1:241 458,1:253 459,1:261 461,1:266 461,1:270 462,1:273 463,1:276 464,1:278 465,1:280 466,1:281 466,1:283 466,1:284 467,1:286 468,1:19 196 286 468,1:19 196 287 468,1:19 196 288 468,1:19 196 288 469,12:19 196 289 469,3:19 196 288 468,1:19 196 287 468,1:20 197 287 467,1:20 198 286 466,1:21 198 285 466,1:21 199 284 465,1:21 201 283 464,1:22 202 282 463,1:22 204 280 462,1:23 206 278 461,1:24 211 274 460,1:25 217 267 459,1:26 231 252 458,1:28 456,1:29 454,1:30 452,1:31 451,1:33 449,1:34 447,1:36 444,1:39 442,1:41 440,1:43 438,1:46 434,1:48 431,1:51 428,1:54 424,1:58 421,1:61 417,1:66 412,1:70 408,1:76 402,1:81 396,1:86 391,1:94 383,1:101 375,1:111 366,1:121 354,1:134 341,1:149 326,1:172 302,1:228 244",
+  },
+  [4] = {
+    width = 0.4941,
+    rows = "2:,1:171 439,1:169 439,1:168 439,1:166 439,1:164 439,1:163 439,1:161 439,1:160 439,1:158 439,1:157 439,1:156 439,1:154 439,1:152 439,1:151 439,1:149 439,1:148 439,1:146 439,1:144 439,1:143 439,1:142 439,1:140 439,1:139 439,1:137 439,1:136 439,1:134 439,1:132 439,1:131 439,1:129 262 264 439,1:128 261 264 439,1:126 260 264 439,1:125 259 264 439,1:124 258 264 439,1:122 256 264 439,1:121 255 264 439,1:119 254 264 439,1:118 252 264 439,1:116 251 264 439,1:114 250 264 439,1:112 248 264 439,1:111 247 264 439,1:109 246 264 439,1:108 244 264 439,1:107 243 264 439,1:105 242 264 439,1:104 241 264 439,1:102 239 264 439,1:101 238 264 439,1:99 237 264 439,1:98 236 264 439,1:96 234 264 439,1:94 233 264 439,1:93 231 264 439,1:91 230 264 439,1:90 229 264 439,1:89 228 264 439,1:87 226 264 439,1:86 225 264 439,1:84 224 264 439,1:82 222 264 439,1:81 221 264 439,1:79 220 264 439,1:78 219 264 439,1:76 218 264 439,1:74 216 264 439,1:73 214 264 439,1:72 213 264 439,1:70 212 264 439,1:69 211 264 439,1:67 209 264 439,1:66 208 264 439,1:64 207 264 439,1:62 206 264 439,1:61 204 264 439,1:59 203 264 439,1:58 202 264 439,1:56 201 264 439,1:55 199 264 439,1:53 198 264 439,1:52 197 264 439,1:51 196 264 439,1:49 194 264 439,1:48 192 264 439,1:46 191 264 439,1:44 190 264 439,1:42 189 264 439,1:41 188 264 439,1:40 186 264 439,1:38 185 264 439,1:37 184 264 439,1:35 182 264 439,1:34 181 264 439,1:32 180 264 439,1:31 179 264 439,1:29 177 264 439,1:28 176 264 439,1:26 174 264 439,1:24 173 264 439,1:23 172 264 439,1:21 171 264 439,1:20 169 264 439,1:18 168 264 439,1:17 167 264 439,1:16 166 264 439,1:14 164 264 439,1:12 163 264 439,1:11 485,25:9 485,25:264 439,2:",
+  },
+  [5] = {
+    width = 0.4941,
+    rows = "2:,29:41 451,15:41 204,1:41 204 262 331,1:41 204 246 355,1:41 204 235 370,1:41 204 226 381,1:41 204 219 389,1:41 204 213 398,1:41 204 208 404,1:41 411,1:41 416,1:41 421,1:41 426,1:41 429,1:41 433,1:41 437,1:41 440,1:41 442,1:41 445,1:41 448,1:41 450,1:41 452,1:41 454,1:41 456,1:41 458,1:41 459,1:41 461,1:41 462,1:41 229 266 464,1:41 219 274 465,1:41 214 278 466,1:41 210 281 467,1:41 207 284 468,1:41 205 286 469,1:41 203 288 470,1:41 202 289 471,1:41 201 289 471,1:41 200 291 472,1:41 199 291 472,1:41 199 291 473,1:41 199 292 474,2:292 474,2:292 475,4:292 476,8:292 477,4:22 201 292 477,6:22 201 292 476,2:22 201 292 475,3:22 201 292 474,1:22 201 292 473,1:22 202 292 473,2:22 202 292 472,1:22 203 292 471,1:22 204 292 471,1:22 204 291 470,1:22 205 291 469,1:22 206 289 469,1:22 208 288 468,1:23 211 286 467,1:23 213 284 466,1:24 217 280 465,1:24 222 274 464,1:25 233 262 462,1:26 461,1:26 460,1:28 459,1:29 457,1:30 455,1:32 453,1:34 451,1:36 449,1:38 448,1:40 445,1:42 442,1:46 439,1:49 437,1:52 433,1:56 431,1:60 426,1:64 422,1:69 418,1:75 413,1:82 408,1:88 402,1:96 395,1:104 388,1:114 379,1:126 369,1:138 358,1:152 344,1:172 325,1:204 293",
+  },
+  [6] = {
+    width = 0.4941,
+    rows = "1:,1:198 317,1:172 341,1:156 356,1:142 370,1:131 382,1:122 392,1:113 401,1:106 409,1:100 415,1:94 421,1:89 427,1:84 432,1:80 437,1:76 441,1:72 445,1:69 449,1:66 452,1:63 454,1:61 457,1:58 459,1:56 461,1:54 462,1:52 464,1:50 465,1:48 466,1:46 467,1:45 468,1:44 239 277 468,1:42 228 286 469,1:41 221 290 469,1:40 218 293 469,1:39 215 296 469,1:38 213 298 469,1:37 212 299 469,1:36 211 300 469,1:35 210 301 469,1:34 209 301 469,1:34 209 302 469,1:33 209 302 469,2:32 209 302 469,1:32 209 303 469,3:31 209 303 469,1:30 209 303 469,1:29 209 303 469,3:29 209,6:28 209,4:27 209,1:27 209 279 342,1:26 209 260 369,1:26 209 248 386,1:26 209 238 399,1:26 209 231 408,1:26 209 224 416,1:26 209 219 423,1:26 209 216 429,1:26 209 212 434,1:26 438,1:26 442,1:26 446,1:26 450,1:26 452,1:26 456,1:26 458,1:26 460,1:26 462,1:26 464,1:26 466,1:26 468,1:26 469,1:26 470,1:26 471,1:26 472,1:26 473,1:26 474,1:26 476,1:26 232 272 476,1:26 224 279 477,1:26 220 283 478,1:26 217 286 478,1:26 214 288 479,1:26 212 290 479,1:26 211 291 480,1:26 210 292 481,2:26 209 293 481,1:26 209 294 481,12:26 209 294 482,1:27 209 294 482,2:27 209 294 481,2:28 209 294 481,1:28 209 294 480,1:28 209 293 479,1:29 209 293 479,2:29 209 292 478,1:30 210 291 477,1:31 211 291 476,1:32 212 289 475,1:32 214 289 474,1:33 216 287 473,1:34 219 285 472,1:35 224 281 471,1:36 231 275 469,1:38 468,1:39 466,1:40 465,1:41 463,1:43 462,1:44 460,1:46 458,1:48 456,1:51 453,1:52 451,1:55 448,1:58 445,1:61 442,1:64 439,1:67 435,1:71 431,1:74 427,1:79 422,1:84 418,1:89 412,1:95 406,1:101 400,1:109 393,1:118 385,1:128 376,1:139 364,1:154 351,1:171 335,1:201 309,1:",
+  },
+  [7] = {
+    width = 0.4941,
+    rows = "2:,20:34 468,2:34 467,2:34 466,1:34 465,1:34 464,1:34 463,1:34 462,1:34 461,1:275 460,1:273 459,1:271 458,1:268 456,1:266 454,1:264 453,1:261 451,1:259 449,1:257 448,1:255 446,1:252 444,1:250 442,1:248 440,1:246 438,1:243 436,1:241 434,1:239 432,1:236 429,1:234 428,1:232 426,1:229 423,1:228 421,1:225 419,1:222 416,1:221 414,1:218 412,1:216 409,1:214 407,1:211 404,1:209 402,1:207 399,1:205 398,1:202 395,1:201 392,1:198 390,1:196 388,1:194 386,1:192 384,1:190 381,1:188 379,1:186 377,1:183 374,1:181 372,1:179 371,1:177 368,1:175 366,1:172 364,1:171 362,1:169 360,1:167 358,1:164 356,1:162 354,1:161 352,1:158 350,1:156 348,1:154 346,1:152 344,1:151 342,1:149 341,1:147 339,1:145 337,1:143 336,1:141 334,1:139 332,1:138 330,1:136 328,1:134 327,1:132 325,1:131 323,1:129 322,1:128 320,1:126 319,1:124 317,1:123 316,1:121 314,1:120 312,1:118 311,1:117 309,1:115 308,1:114 307,1:112 305,1:111 304,1:109 302,1:108 301,1:106 300,1:105 299,1:104 298,1:102 296,1:101 295,1:100 294,1:99 292,1:98 291,1:96 290,1:95 289,1:94 288,1:92 287,1:92 286,1:91 285,1:89 284,1:89 283,1:88 282,1:87 281,1:86 280,1:85 279,1:84 278,1:83 278,1:82 277,1:82 276,1:81 275,1:80 274,1:79 274,1:79 273,2:78 272,1:77 271,1:76 271,1:76 270,1:75 269,1:74 269,1:74 268,2:73 268,1:72 267,2:72 266,1:71 266,1:71 265,2:",
+  },
+  [8] = {
+    width = 0.4941,
+    rows = "1:204 291,1:169 325,1:149 346,1:135 360,1:122 372,1:111 383,1:102 392,1:94 401,1:86 408,1:81 413,1:75 419,1:69 424,1:65 429,1:61 432,1:57 437,1:53 440,1:50 443,1:47 446,1:44 449,1:42 451,1:40 453,1:38 455,1:36 457,1:34 459,1:32 460,1:31 462,1:30 463,1:29 464,1:28 465,1:27 228 266 466,1:26 221 274 467,1:26 216 278 468,1:25 212 281 468,1:24 211 284 469,1:24 209 286 469,1:24 207 288 470,1:23 206 289 470,1:23 204 290 471,1:23 203 291 471,1:23 202 291 471,4:23 202 292 471,2:23 202 292 470,1:23 202 291 470,1:24 203 291 469,1:24 204 290 469,1:24 205 289 468,1:25 206 288 468,1:26 208 286 467,1:27 210 284 466,1:28 212 282 465,1:29 216 278 464,1:30 221 274 462,1:31 227 268 461,1:33 460,1:35 458,1:37 456,1:39 454,1:42 452,1:44 449,1:48 446,1:52 442,1:56 438,1:61 432,1:68 427,1:74 420,1:84 411,1:96 401,1:86 406,1:78 415,1:70 423,1:65 429,1:59 435,1:54 440,1:51 444,1:47 449,1:44 452,1:41 454,1:39 457,1:37 459,1:34 461,1:33 462,1:31 464,1:30 226 268 464,1:29 219 275 466,1:28 214 280 467,1:27 211 283 468,1:26 208 286 468,1:26 207 288 469,1:25 205 289 469,1:24 204 291 470,1:24 203 291 471,1:23 202 292 471,1:23 202 293 471,1:22 201 293 471,1:22 201 294 471,14:22 201 294 472,2:22 201 294 471,2:23 201 294 471,1:24 201 294 471,1:24 202 293 470,1:24 202 292 470,1:25 203 291 469,1:25 204 291 469,1:26 206 289 468,1:27 208 287 468,1:28 210 284 467,1:28 213 281 466,1:29 218 276 465,1:30 224 271 464,1:31 238 257 463,1:32 462,1:34 461,1:35 459,1:37 458,1:38 456,1:40 454,1:42 452,1:44 451,1:46 448,1:48 446,1:51 444,1:53 441,1:56 438,1:59 436,1:62 432,1:66 429,1:69 426,1:72 421,1:77 418,1:82 412,1:87 408,1:92 402,1:98 396,1:106 389,1:113 381,1:122 371,1:134 361,1:148 347,1:162 332,1:186 308,1:",
+  },
+  [9] = {
+    width = 0.4941,
+    rows = "1:,1:192 316,1:169 342,1:155 359,1:142 372,1:131 384,1:122 394,1:114 402,1:107 409,1:101 415,1:96 421,1:90 426,1:85 431,1:81 436,1:76 439,1:73 442,1:69 446,1:66 449,1:63 452,1:60 454,1:58 457,1:55 459,1:52 461,1:51 463,1:49 465,1:47 466,1:45 468,1:44 469,1:42 471,1:41 245 268 472,1:39 232 281 473,1:38 226 286 474,1:37 223 291 475,1:36 221 293 476,1:34 220 295 477,1:34 219 297 478,1:32 218 298 478,1:32 218 299 479,1:31 217 299 479,1:31 216 299 480,1:30 216 300 480,1:29 216 300 481,1:29 215 300 481,1:28 215 300 481,2:28 215 300 482,4:27 215 300 482,6:26 215 300 482,3:27 215 300 482,2:28 215 300 482,2:28 216 299 482,1:29 217 299 482,1:29 218 298 482,1:29 219 296 482,1:30 221 294 482,1:31 224 291 482,1:31 226 288 482,1:32 231 282 482,1:32 239 274 482,2:34 482,2:36 482,1:38 482,1:39 482,1:40 482,1:42 482,1:43 482,1:45 482,1:47 482,1:49 482,1:51 482,1:54 482,1:57 482,1:60 482,1:63 482,1:67 482,1:71 482,1:76 296 300 482,1:82 292 300 482,1:88 288 300 482,1:94 282 300 482,1:102 276 300 482,1:113 268 300 482,1:126 259 300 482,1:146 245 300 482,1:178 222 300 482,4:300 482,6:300 481,2:300 480,1:300 479,2:40 206 300 479,3:40 206 300 478,1:40 206 300 477,2:40 206 300 476,2:40 207 300 475,1:40 208 299 474,1:40 208 299 473,1:40 209 298 472,1:40 211 297 472,1:40 212 295 471,1:40 214 293 470,1:40 216 290 469,1:40 220 286 468,1:41 225 279 466,1:41 236 265 465,1:41 463,1:42 462,1:42 460,1:44 459,1:45 457,1:47 454,1:48 452,1:50 450,1:52 448,1:55 445,1:58 442,1:61 439,1:65 436,1:69 432,1:73 428,1:78 424,1:83 419,1:89 413,1:96 407,1:102 401,1:110 394,1:119 385,1:129 375,1:142 364,1:156 349,1:172 332,1:199 303,1:",
+  },
+}
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Letters"><Properties><string name="Name">Letters</string><ProtectedString name="Source"><![CDATA[return {
+  top = 0.7122,
+  bottom = -0.1533,
+  middle = 0.3500,
+  W = "1:,1:201 304 448 552 696 799,1:202 306 446 554 694 798,1:204 307 444 556 693 796,1:206 308 443 557 692 794,1:207 309 441 559 691 793,1:208 310 440 560 690 792,1:209 311 438 562 689 791,1:210 312 437 563 688 790,1:212 313 434 566 687 788,1:213 314 433 567 686 787,1:214 316 431 569 684 786,1:216 317 430 570 683 784,1:217 318 428 572 682 783,1:219 319 427 573 681 781,1:220 320 424 576 680 780,1:221 321 423 577 679 779,1:222 322 421 579 678 778,1:223 323 420 580 677 777,1:226 324 419 581 676 774,1:227 326 417 583 674 773,1:228 327 416 584 673 772,1:229 328 413 587 672 771,1:230 329 412 499 501 588 671 770,1:232 330 410 497 503 590 670 768,1:233 330 409 496 504 591 670 767,1:234 331 407 494 506 593 669 766,1:236 333 406 492 508 594 667 764,1:237 333 403 491 509 597 667 763,1:238 334 402 489 511 598 666 762,1:240 336 401 488 512 599 664 760,1:241 337 399 487 513 601 663 759,1:242 338 397 484 516 603 662 758,1:243 339 396 483 517 604 661 757,1:244 340 394 481 519 606 660 756,1:247 341 392 480 520 608 659 753,1:248 342 391 479 521 609 658 752,1:249 343 389 477 523 611 657 751,1:250 344 388 476 524 612 656 750,1:251 346 386 473 527 614 654 749,1:252 347 384 472 528 616 653 748,1:254 348 382 470 530 618 652 746,1:256 349 381 469 531 619 651 744,1:257 350 379 468 532 621 650 743,1:258 351 378 466 534 622 649 742,1:259 352 377 464 536 623 648 741,1:261 353 374 463 537 626 647 739,1:262 354 373 461 539 627 646 738,1:263 356 371 460 540 629 644 737,1:264 357 370 458 542 630 643 736,1:266 358 368 457 543 632 642 734,1:267 359 367 456 544 633 641 733,1:269 360 364 453 547 636 640 731,1:270 361 363 452 548 637 639 730,1:271 450 550 729,1:272 449 551 728,1:274 447 553 726,1:276 446 554 724,1:277 444 556 723,1:278 442 558 722,1:279 441 559 721,1:280 440 560 720,1:282 438 562 718,1:283 437 563 717,1:284 434 566 716,1:286 433 567 714,1:287 432 568 713,1:289 430 570 711,1:290 429 571 710,1:291 427 573 709,1:292 426 574 708,1:293 424 576 707,1:294 422 578 706,1:297 421 579 703,16:",
+  E = "1:,10:280 727,21:280 386,10:280 697,22:280 386,10:280 727,16:",
+  D = "1:,1:257 468,1:257 533,1:257 568,1:257 590,1:257 610,1:257 627,1:257 639,1:257 651,1:257 662,1:257 671,1:257 363 437 680,1:257 363 506 688,1:257 363 531 694,1:257 363 551 701,1:257 363 567 708,1:257 363 578 712,1:257 363 588 718,1:257 363 597 722,1:257 363 603 727,1:257 363 610 731,1:257 363 616 734,1:257 363 621 738,1:257 363 626 740,1:257 363 630 743,1:257 363 633 746,1:257 363 637 748,1:257 363 639 750,1:257 363 641 751,1:257 363 643 752,1:257 363 646 753,1:257 363 647 756,1:257 363 648 756,1:257 363 649 757,2:257 363 650 758,4:257 363 651 758,1:257 363 650 758,2:257 363 649 757,1:257 363 648 756,1:257 363 646 754,1:257 363 644 753,1:257 363 642 752,1:257 363 640 750,1:257 363 638 748,1:257 363 634 747,1:257 363 630 743,1:257 363 627 741,1:257 363 622 739,1:257 363 617 736,1:257 363 612 732,1:257 363 606 728,1:257 363 599 723,1:257 363 591 720,1:257 363 581 714,1:257 363 570 709,1:257 363 557 703,1:257 363 539 697,1:257 363 517 691,1:257 363 473 683,1:257 674,1:257 666,1:257 656,1:257 643,1:257 631,1:257 616,1:257 597,1:257 577,1:257 547,1:257 499,16:",
+  S = "1:441 559,1:404 594,1:379 620,1:360 639,1:347 652,1:334 666,1:323 676,1:316 684,1:308 692,1:301 699,1:296 454 538 704,1:291 430 562 710,1:287 416 577 714,1:283 406 587 718,1:281 399 594 721,1:279 393 602 723,1:278 390 607 724,1:277 388 611 727,1:277 387 613 728,1:276 387 616 729,1:277 388 616 729,1:277 390,1:278 393,1:280 398,1:282 403,1:284 411,1:288 422,1:291 437,1:296 453,1:301 473,1:307 494,1:313 520,1:322 549,1:331 574,1:342 599,1:356 621,1:369 638,1:387 654,1:408 670,1:431 680,1:461 691,1:490 700,1:513 708,1:537 714,1:558 721,1:574 726,1:589 730,1:601 733,1:609 736,1:617 738,1:622 739,1:626 740,1:258 370 629 741,1:259 371 630 742,1:259 372 631 742,1:260 374 631 742,1:262 378 630 741,1:263 381 629 740,1:266 386 626 738,1:269 391 621 736,1:272 398 617 733,1:276 407 609 730,1:280 416 599 727,1:284 430 586 722,1:291 451 564 717,1:297 711,1:304 704,1:312 696,1:321 688,1:332 677,1:346 664,1:359 651,1:378 633,1:401 611,1:431 581,15:",
+  A = "1:,1:437 563,1:433 567,1:430 570,1:428 572,1:424 576,1:422 578,1:419 581,1:417 583,1:413 587,1:411 589,1:408 592,1:404 596,1:402 598,1:399 601,1:396 604,1:393 607,1:390 496 504 610,1:388 492 508 612,1:384 490 510 616,1:382 487 513 618,1:379 484 516 621,1:377 482 518 623,1:373 479 521 627,1:370 477 523 630,1:368 473 527 632,1:364 471 529 636,1:361 468 532 639,1:359 466 534 641,1:356 463 537 644,1:353 460 540 647,1:350 458 542 650,1:348 454 546 652,1:344 452 548 656,1:341 450 550 659,1:339 447 553 661,1:336 444 556 664,1:333 441 559 667,1:330 439 561 670,1:328 437 563 672,1:324 433 567 676,1:321 431 569 679,1:319 428 572 681,1:316 426 574 684,1:312 422 578 688,1:310 420 580 690,1:307 418 582 693,1:304 414 586 696,1:301 699,1:299 701,1:296 704,1:293 707,1:290 710,1:287 713,1:284 716,1:281 719,1:278 722,1:276 388 612 724,1:272 384 616 728,1:270 382 618 730,1:267 380 620 733,1:264 377 623 736,1:261 374 626 739,1:259 371 629 741,1:256 369 631 744,1:252 367 633 748,1:250 363 637 750,1:247 361 639 753,1:244 358 642 756,1:241 356 644 759,1:238 352 648 762,1:236 350 650 764,1:232 347 653 768,1:230 344 656 770,16:",
+  Q = "1:447 553,1:412 588,1:388 613,1:369 632,1:356 646,1:342 659,1:330 670,1:321 680,1:311 689,1:303 698,1:296 490 510 704,1:289 446 554 711,1:282 426 573 718,1:278 413 586 723,1:272 402 598 728,1:267 392 607 733,1:262 386 614 738,1:259 378 621 741,1:254 372 628 746,1:251 367 632 749,1:248 362 638 752,1:244 358 642 756,1:242 354 646 758,1:240 351 649 760,1:238 348 652 762,1:236 346 654 764,1:233 343 657 767,1:232 341 659 768,1:231 340 660 769,1:230 338 662 770,1:229 337 663 771,1:228 336 664 772,2:227 334 666 773,7:226 333 667 774,1:226 334 666 774,1:227 334 666 773,1:228 336 664 772,1:228 337 663 772,1:229 338 662 771,1:230 339 661 770,1:232 341 659 768,1:233 342 658 767,1:236 344 656 764,1:237 348 652 763,1:239 350 650 761,1:241 353 647 759,1:244 357 643 756,1:247 361 639 753,1:250 366 634 750,1:253 371 629 747,1:257 376 623 743,1:261 383 617 739,1:266 390 609 734,1:270 399 601 730,1:276 409 590 724,1:280 421 579 720,1:287 438 561 713,1:293 467 533 707,1:300 700,1:309 692,1:318 683,1:327 674,1:338 662,1:350 650,1:363 637,1:381 622,1:403 631,1:431 639,1:512 648,1:521 657,1:529 664,1:538 673,1:547 682,1:554 690,1:563 699,1:572 708,1:580 716,1:589 724,1:598 733,1:606 741,1:614 750,1:623 759,1:632 767",
+}
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Motion"><Properties><string name="Name">Motion</string><ProtectedString name="Source"><![CDATA[local Bodies = require(script.Parent.Bodies)
+local Rules = require(script.Parent.Rules)
+local View = require(script.Parent.View)
+
+local Motion = {}
+Motion.__index = Motion
+
+local UP, STEP = Rules.UP, Rules.STEP
+local DEAD, HOME = Rules.DEAD, Rules.HOME
+local HALF = Vector3.one / 2
+
+local STRIDE = { 1.95, 1.41, 1.66 }
+local WAIT = { 3.2, 3, 8.6 }
+local LEAP, HOP = 7, 8
+local LONG = { [LEAP] = 1.375, [HOP] = 1.567 }
+local PACE = 0.38
+local LEAD = PACE * 0.45
+local PULL = 20
+local DEEP = 16
+
+local function ease(k)
+  k = math.clamp(k, 0, 1)
+  return k * k * (3 - 2 * k)
+end
+
+local function flat(way, up)
+  return way - up * way:Dot(up)
+end
+
+local function fallen(height)
+  return math.sqrt(2 * height / PULL)
+end
+
+local function center(made, cell)
+  return Rules.place(made, cell) + HALF
+end
+Motion.center = center
+
+function Motion.new(ink)
+  local self = setmetatable({ ink = ink, queue = {} }, Motion)
+  self:place(Vector3.zero)
+  self.shown = false
+  return self
+end
+
+function Motion:place(at)
+  self.at = at
+  self.floor = self.ink
+  self.queue = {}
+  self.move = nil
+  self.shown = true
+  self.leaving = nil
+  self.fade = 1
+  self.angle = 0.9
+  self.aim = 0.9
+  self.speed = 0
+  self.stride = self.ink * 0.3
+  self.wait = self.ink * 0.27
+  self.swing = 0
+  self.air = 0
+  self.clip = LEAP
+  self.spot = 0.8
+  self.limit = 1
+  self.hold = 0
+  self.crouch = 0
+  self.cover = 0
+  self.idle = 0
+  self.nod = 0
+end
+
+function Motion:aimed(direction)
+  local up = UP[self.floor]
+  local side = Vector3.new(up.Z, up.X, up.Y)
+  return math.atan2(direction:Dot(up:Cross(side)), direction:Dot(side))
+end
+
+function Motion:ahead(angle)
+  local up = UP[self.floor]
+  local side = Vector3.new(up.Z, up.X, up.Y)
+  return side * math.cos(angle) + up:Cross(side) * math.sin(angle)
+end
+
+function Motion:resting()
+  local last = self.queue[#self.queue]
+  return if last then last.to elseif self.move then self.move.to else self.at
+end
+
+function Motion:busy()
+  return self.move ~= nil or #self.queue > 0
+end
+
+function Motion:folding()
+  if self.move and self.move.kind == "fold" then
+    return true
+  end
+  for _, move in self.queue do
+    if move.kind == "fold" then
+      return true
+    end
+  end
+  return false
+end
+
+function Motion:add(move)
+  move.from = move.from or self:resting()
+  move.to = move.to or move.from
+  table.insert(self.queue, move)
+end
+
+local function dropped(move, side, height, up)
+  move.kind = "drop"
+  move.side = side
+  move.face = if side.Magnitude > 0.1 then side else nil
+  move.lead = if move.face then LEAD else 0
+  move.height = height
+  move.long = move.lead + fallen(height)
+  move.to = move.from + side - up * height
+  return move
+end
+
+function Motion:follow(made, path, ending, direction, turned)
+  local up = UP[self.floor]
+  local first = #self.queue + 1
+  if ending == DEAD and #path == 0 and direction then
+    self:add({ kind = "walk", to = self:resting() + STEP[direction], face = STEP[direction] })
+  end
+  local index = 1
+  while index <= #path do
+    local from = self:resting()
+    local to = center(made, path[index])
+    local side = flat(to - from, up)
+    local rise = (to - from):Dot(up)
+    if rise > 0.5 then
+      local climbs = side.Magnitude > 0.1
+      self:add({
+        kind = if climbs then "climb" else "lift",
+        to = to,
+        long = if climbs then 0.6 else 0.3,
+        face = if climbs then side else nil,
+      })
+    else
+      while index < #path do
+        local way = center(made, path[index + 1]) - to
+        if way:Dot(up) > -0.5 or flat(way, up).Magnitude > 0.1 then
+          break
+        end
+        to += way
+        index += 1
+      end
+      local height = (from - to):Dot(up)
+      if height > 0.5 then
+        self:add(dropped({ from = from }, side, height, up))
+      else
+        self:add({ kind = "walk", to = to, face = side })
+      end
+    end
+    index += 1
+  end
+  if ending == DEAD then
+    local last = self.queue[#self.queue]
+    local move = { from = self:resting() }
+    local side, height = Vector3.zero, 0
+    if #self.queue >= first and (last.kind == "walk" or last.kind == "drop") then
+      table.remove(self.queue)
+      move.from = last.from
+      side, height = flat(last.to - last.from, up), last.height or 0
+    end
+    self:add(dropped(move, side, height + DEEP, up))
+    move.lost = true
+  end
+  if turned then
+    self:add({ kind = "fold", floor = turned, long = 0.5 })
+  end
+  if ending == HOME then
+    self:add({ kind = "home", long = 0.02 })
+  end
+  self.idle = 0
+end
+
+function Motion:refuse(direction)
+  local upright = Rules.axis(direction) == Rules.axis(Rules.RISE[self.floor])
+  local kind = if not upright then "bump" elseif direction % 2 == 0 then "duck" else "hop"
+  self:add({ kind = kind, way = direction, long = if kind == "hop" then 0.5 else 0.3 })
+  self.idle = 0
+end
+
+function Motion:rescued(middle, to, home)
+  local up = UP[self.floor]
+  local from = self:resting()
+  local side = flat(middle - from, up)
+  local low = middle - up * 2.6
+  self:add(dropped({ from = from }, side, 2.6 + (from - middle):Dot(up), up))
+  self:add({ kind = "rescue", from = low, to = to, long = 0.75 })
+  if home then
+    self:add({ kind = "home", long = 0.02 })
+  end
+  self.idle = 0
+end
+
+function Motion:recall(to, floor)
+  self.floor = floor
+  local from = if self.shown and not self.leaving then self.at else to + UP[floor] * 0.6
+  self.queue = {}
+  self.move = { kind = "back", from = from, to = to, long = 0.24, spent = 0 }
+  self.shown = true
+  self.leaving = nil
+end
+
+function Motion:began(move)
+  move.spent = 0
+  if move.face then
+    self.aim = self:aimed(move.face)
+  end
+  if move.kind == "walk" then
+    move.gone = 0
+    self.speed = math.max(self.speed, 1.3)
+  elseif move.kind == "fold" then
+    move.before = self.floor
+    move.facing = self:ahead(self.angle)
+    self.floor = move.floor
+    self.angle = self:aimed(UP[move.before])
+    self.aim = self.angle
+  end
+end
+
+function Motion:fly(clip, spot, limit)
+  if self.clip ~= clip and self.air < 0.3 then
+    self.air = 0
+  end
+  self.clip = clip
+  self.spot = spot
+  self.limit = limit or spot
+end
+
+function Motion:land(depth)
+  self.limit = self.spot + 0.27 * math.clamp(depth, 0, 1)
+  self.hold = 0.07 + 0.06 * math.clamp(depth, 0, 1)
+  self.speed = 0
+end
+
+function Motion:ended(move, home)
+  local up = UP[self.floor]
+  local kind = move.kind
+  self.at = move.to
+  if kind == "drop" then
+    if move.lost then
+      self.shown = false
+      return
+    end
+    self:land(0.3 + move.height * 0.2)
+    if move.height > 1.5 then
+      local many, speed = 4 + math.floor(move.height * 1.5), 3 + move.height * 0.5
+      Bodies.splash(self.at - up * 0.4, up, self.ink, many, speed)
+    end
+  elseif kind == "climb" or kind == "hop" then
+    self.hold = 0.05
+    self.limit = self.spot + 0.3
+  elseif kind == "rescue" then
+    self:land(0.8)
+  elseif kind == "home" then
+    self.leaving = 0
+    Bodies.splash(self.at - up * 0.2, up, self.ink, 12, 5)
+    home(self.ink)
+  end
+end
+
+local walks = {}
+
+function walks.walk(self, move, _, dt)
+  local goal = 1 / PACE
+  if #self.queue == 0 then
+    goal = math.min(goal, 1.2 + (1 - move.gone) * 3.6)
+  end
+  self.speed += (goal - self.speed) * math.min(1, dt * 16)
+  move.gone = math.min(1, move.gone + self.speed * dt)
+  self.stride += self.speed * dt / STRIDE[self.ink]
+  self.at = move.from + (move.to - move.from) * move.gone
+end
+
+function walks.climb(self, move, k, dt)
+  local up = UP[self.floor]
+  local way = move.to - move.from
+  local side = flat(way, up)
+  local rise = way:Dot(up)
+  local lift = math.clamp((k - 0.24) / 0.6, 0, 1)
+  self:fly(HOP, if k < 0.24 then 0.12 + 0.25 * k / 0.24 else 0.37 + 0.5 * lift)
+  self.at = move.from
+    + side * ease((k - 0.12) / 0.74)
+    + up * (rise * lift + 2.3 * lift * (1 - lift))
+  self.stride += dt * 0.5 / STRIDE[self.ink]
+end
+
+function walks.hop(self, move, k)
+  local lift = math.clamp((k - 0.3) / 0.5, 0, 1)
+  self:fly(HOP, if k < 0.3 then 0.1 + 0.27 * k / 0.3 else 0.37 + 0.5 * lift)
+  self.at = move.from + UP[self.floor] * 1.3 * lift * (1 - lift)
+end
+
+function walks.drop(self, move, _, dt)
+  local up = UP[self.floor]
+  local spent = move.spent
+  if spent < move.lead then
+    self.at = move.from + move.side * (0.5 * spent / move.lead)
+    self.stride += 0.5 / move.lead * dt / STRIDE[self.ink]
+    return
+  end
+  local time = spent - move.lead
+  local part = time / (move.long - move.lead)
+  local down = PULL / 2 * time * time
+  local along = if not move.face
+    then 0
+    elseif move.lost then 0.5 + 1.5 * time
+    else 0.5 + 0.5 * (1 - (1 - part) ^ 2)
+  self:fly(LEAP, if move.lost then 0.8 + 0.15 * math.sin(time * 8) else 0.48 + 0.5 * part)
+  self.at = move.from + move.side * along - up * down
+  if move.lost then
+    self.fade = math.clamp((DEEP - down) / 8, 0, 1)
+    if not move.told and down > (move.height - DEEP) + 3.2 then
+      move.told = true
+      Bodies.splash(self.at, up, self.ink, 14, 7)
+    end
+  end
+end
+
+function walks.lift(self, move, k)
+  self:fly(HOP, 0.37 + 0.5 * k)
+  self.at = move.from + (move.to - move.from) * ease(k)
+end
+
+function walks.fold(self, move, _, dt)
+  self.stride += dt * 1.5 / STRIDE[self.ink]
+  self.at = move.to
+end
+
+function walks.rescue(self, move, k)
+  local way = UP[self.floor]:Cross(View.BACK).Unit
+  self:fly(LEAP, 0.8 + 0.15 * math.sin(k * 9))
+  self.at = move.from + (move.to - move.from) * ease(k) + way * math.sin(ease(k) * math.pi) * 1.5
+  self.fade = 1
+end
+
+function walks.back(self, move, k)
+  self.at = move.from + (move.to - move.from) * ease(k)
+  self.fade = 0.25 + 0.75 * math.abs(2 * k - 1)
+end
+
+function walks.bump(self, move, k, dt)
+  self.at = move.from + STEP[move.way] * math.sin(k * math.pi) * 0.13
+  self.stride += dt * (if k < 0.5 then 0.9 else -0.9) / STRIDE[self.ink]
+end
+
+function walks.duck(self, move, k)
+  self.crouch = math.sin(k * math.pi) * 0.75
+  self.at = move.from
+end
+
+local STRIDING = { walk = true, bump = true, fold = true }
+local FLYING = { climb = true, hop = true, lift = true, rescue = true }
+
+function Motion:advance(move, dt)
+  move.spent += dt
+  local k = if move.long then math.clamp(move.spent / move.long, 0, 1) else 0
+  local act = walks[move.kind]
+  if act then
+    act(self, move, k, dt)
+  end
+  if move.kind == "walk" then
+    return move.gone >= 1
+  end
+  return move.spent >= move.long - 1e-6
+end
+
+function Motion:roofed(made, open)
+  local up = UP[self.floor]
+  local above = self.at + up
+  local cell = Vector3.new(math.floor(above.X), math.floor(above.Y), math.floor(above.Z))
+  if math.min(cell.X, cell.Y, cell.Z) < 0 or math.max(cell.X, cell.Y, cell.Z) >= made.size then
+    return false
+  end
+  return Rules.solid(made, made.id(cell.X, cell.Y, cell.Z), self.ink, open)
+end
+
+function Motion:step(dt, made, open, home)
+  local left = dt * (1 + math.max(0, #self.queue - 1) * 0.5)
+  self.crouch *= math.exp(-dt * 12)
+  while left > 1e-5 do
+    if not self.move then
+      self.move = table.remove(self.queue, 1)
+      if not self.move then
+        break
+      end
+      self:began(self.move)
+    end
+    local move = self.move
+    local use = math.min(left, if move.long then math.max(1e-4, move.long - move.spent) else 1 / 60)
+    left -= use
+    if self:advance(move, use) then
+      self.move = nil
+      self:ended(move, home)
+    end
+  end
+  local move = self.move
+  local kind = move and move.kind
+  local off = kind == "drop" and move.spent > move.lead - 0.04
+  local flying = off or FLYING[kind] == true
+  local striding = STRIDING[kind] == true or (kind == "drop" and not off)
+  self.swing += ((if striding then 1 else 0) - self.swing) * math.min(1, dt * 13)
+  if flying then
+    self.air += (1 - self.air) * math.min(1, dt * 20)
+  elseif self.hold > 0 then
+    self.hold -= dt
+    self.spot = math.min(self.limit, self.spot + dt * 2.6)
+  else
+    self.air *= math.exp(-dt * (if striding then 15 else 8))
+    self.spot = math.min(self.limit, self.spot + dt * 1.2)
+  end
+  if kind ~= "walk" and kind ~= "drop" then
+    self.speed *= math.exp(-dt * 12)
+  end
+  self.wait += dt / WAIT[self.ink]
+  self.idle = if move then 0 else self.idle + dt
+  local up = UP[self.floor]
+  local rest = self.idle > 1.6 and not self.leaving
+  if rest then
+    self.aim = self:aimed(View.BACK - up * View.BACK:Dot(up))
+  end
+  local turn = (self.aim - self.angle + math.pi) % (2 * math.pi) - math.pi
+  self.angle += turn * math.min(1, dt * (if rest then 4 else 13))
+  self.nod += ((if rest then -0.34 else 0) - self.nod) * math.min(1, dt * 3)
+  local low = self.shown and not flying and self:roofed(made, open)
+  self.cover += ((if low then 1 else 0) - self.cover) * math.min(1, dt * 12)
+  if self.leaving then
+    self.leaving += dt
+    self.fade = math.clamp(1 - self.leaving / 0.5, 0, 1)
+    if self.fade <= 0 then
+      self.shown = false
+    end
+  elseif not (kind == "back" or kind == "drop") then
+    self.fade = math.min(1, self.fade + dt * 5)
+  end
+end
+
+function Motion:pose()
+  local up = UP[self.floor]
+  local facing = self:ahead(self.angle)
+  local fold
+  local move = self.move
+  if move and move.kind == "fold" then
+    local k = ease(move.spent / move.long)
+    up = UP[move.before]:Lerp(up, k).Unit
+    facing = flat(move.facing:Lerp(facing, k), up)
+    facing = if facing.Magnitude > 0.1 then facing.Unit else up:Cross(View.BACK).Unit
+    fold = { at = self.at, radius = k * 15, floor = move.before, next = self.floor }
+  end
+  return {
+    at = self.at - up * 0.5,
+    up = up,
+    forward = facing,
+    fade = self.fade,
+    crouch = math.max(self.crouch, self.cover),
+    nod = self.nod,
+    fold = fold,
+    tracks = {
+      { self.ink, self.stride % 1, (1 - self.air) * self.swing },
+      { self.ink + 3, self.wait % 1, (1 - self.air) * (1 - self.swing) },
+      { self.clip, math.clamp(self.spot / LONG[self.clip], 0, 1), self.air },
+    },
+  }
+end
+
+return Motion
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Plates"><Properties><string name="Name">Plates</string><ProtectedString name="Source"><![CDATA[return {
+  {
+    stock = "morning",
+    roll = 0,
+    side = 4,
+    shape = { "room" },
+    start = { 4, 4, 4 },
+    exit = { 1, 1, 1 },
+    blocks = {},
+    sun = { false, { 0.5, 0.16, 0.25, 0.62 }, false },
+    glow = { false, false, { -0.05, -0.6, 0, 0.4 } },
+    hill = { { -0.33, 0.04, 5, 0.24 }, false, false },
+  },
+  {
+    stock = "morning",
+    roll = 1,
+    side = 5,
+    shape = { "star", 2 },
+    start = { 2, 2, 5 },
+    exit = { 1, 1, 1 },
+    blocks = {
+      { "cut", { 0, 1, 3 }, { 0, 2, 3 } },
+      { "cut", { 1, 3, 0 }, { 2, 3, 0 } },
+    },
+    sun = { false, false, { -0.5, 0.2, 0.24, 0.75 } },
+    glow = { { 0.1, 0.6, 0, 0.28 }, false, false },
+    hill = { false, { -0.3, 0.05, 4.2, 0.24 }, false },
+  },
+  {
+    stock = "morning",
+    roll = 2,
+    side = 5,
+    shape = { "star", 3 },
+    start = { 2, 2, 5 },
+    exit = { 3, 2, 1 },
+    blocks = {
+      { "box", 2, { 1, 2, 1 }, { 1, 4, 1 } },
+      { "box", 2, { 1, 3, 1 }, { 2, 3, 1 } },
+      { "box", 1, { 3, 1, 2 }, { 3, 3, 2 } },
+    },
+    sun = { { 0.54, 0.12, 0.26, 0.55 }, false, false },
+    glow = { false, { 0, 0.6, 0, 0.24 }, false },
+    hill = { false, false, { -0.28, 0.05, 5, 0.4 } },
+  },
+  {
+    stock = "morning",
+    roll = 0,
+    side = 4,
+    shape = { "heap", 2 },
+    start = { 4, 3, 2 },
+    exit = { 3, 1, 3 },
+    blocks = {
+      { "cut", { 3, 0, 1 }, { 3, 0, 1 } },
+    },
+    sun = { false, { -0.48, 0.05, 0.34, 0.6 }, false },
+    glow = { false, false, { 0.5, -0.5, 0, 0.4 } },
+    hill = { { -0.3, 0.06, 3.4, 0.28 }, false, false },
+  },
+  {
+    stock = "evening",
+    roll = 1,
+    side = 4,
+    shape = { "room" },
+    start = { 3, 4, 2 },
+    exit = { 2, 1, 2 },
+    mark = { 1, 3, 1 },
+    blocks = {
+      { "bridge", 7, { 1, 2, 0 }, { 3, 2, 0 } },
+      { "box", 4, { 2, 1, 2 }, { 3, 1, 2 } },
+    },
+    sun = { false, false, { 0.5, 0.1, 0.28, 0.75 } },
+    glow = { false, { -0.1, 0.6, 0, 0.34 }, false },
+    hill = { { -0.27, 0.05, 4, 0.3 }, false, false },
+  },
+  {
+    stock = "evening",
+    roll = 2,
+    side = 5,
+    shape = { "star", 2 },
+    start = { 2, 2, 4 },
+    exit = { 1, 2, 2 },
+    blocks = {
+      { "box", 2, { 1, 0, 3 }, { 2, 0, 3 } },
+      { "box", 2, { 3, 0, 2 }, { 3, 0, 2 } },
+      { "box", 1, { 0, 2, 3 }, { 0, 4, 3 } },
+      { "box", 3, { 4, 1, 0 }, { 5, 1, 0 } },
+    },
+    sun = { { -0.5, 0.16, 0.27, 0.5 }, false, false },
+    glow = { false, false, { 0, -0.6, 0, 0.45 } },
+    hill = { false, { -0.29, 0.06, 3.6, 0.26 }, false },
+  },
+  {
+    stock = "evening",
+    roll = 0,
+    side = 5,
+    shape = { "heapstar", 2 },
+    start = { 3, 3, 3 },
+    exit = { 1, 1, 1 },
+    mark = { 3, 1, 4 },
+    blocks = {
+      { "door", 7, { 1, 2, 1 }, { 1, 4, 1 } },
+      { "cut", { 0, 1, 3 }, { 0, 2, 3 } },
+    },
+    sun = { false, { 0.5, 0.2, 0.3, 0.6 }, false },
+    glow = { { -0.1, 0.6, 0, 0.34 }, false, false },
+    hill = { false, false, { -0.3, 0.05, 4.4, 0.5 } },
+  },
+  {
+    stock = "evening",
+    roll = 1,
+    side = 5,
+    shape = { "windows", 3 },
+    start = { 5, 2, 4 },
+    exit = { 2, 2, 2 },
+    mark = { 1, 3, 1 },
+    blocks = {
+      { "door", 2, { 1, 5, 5 }, { 3, 5, 5 } },
+      { "bridge", 7, { 0, 1, 3 }, { 0, 4, 3 } },
+      { "box", 1, { 5, 0, 2 }, { 5, 0, 2 } },
+    },
+    sun = { false, { -0.46, 0.18, 0.22, 0.6 }, { 0.52, -0.02, 0.32, 0.7 } },
+    glow = { { 0, 0.6, 0, 0.36 }, false, false },
+    hill = { false, { -0.36, 0.04, 4, 0.24 }, false },
+  },
+  {
+    stock = "noon",
+    roll = 0,
+    side = 4,
+    shape = { "room" },
+    start = { 3, 4, 2 },
+    exit = { 1, 1, 1 },
+    eraser = { 2, 3, 1 },
+    blocks = {
+      { "box", 7, { 2, 1, 1 }, { 2, 1, 3 } },
+      { "cut", { 1, 2, 0 }, { 1, 3, 0 } },
+    },
+    sun = { false, { 0.5, 0.14, 0.27, 0.6 }, false },
+    glow = { false, false, { -0.05, -0.6, 0, 0.45 } },
+    hill = { { -0.31, 0.05, 4.4, 0.28 }, false, false },
+  },
+  {
+    stock = "noon",
+    roll = 1,
+    side = 4,
+    shape = { "room" },
+    start = { 3, 2, 3 },
+    exit = { 1, 1, 1 },
+    eraser = { 4, 1, 2 },
+    blocks = {
+      { "box", 2, { 1, 1, 1 }, { 1, 3, 1 } },
+      { "box", 7, { 1, 1, 1 }, { 1, 1, 2 } },
+      { "box", 7, { 2, 1, 1 }, { 2, 2, 1 } },
+    },
+    sun = { false, false, { -0.5, 0.16, 0.28, 0.75 } },
+    glow = { false, { -0.1, 0.6, 0, 0.3 }, false },
+    hill = { { -0.3, 0.05, 5, 0.26 }, false, false },
+  },
+  {
+    stock = "noon",
+    roll = 2,
+    side = 5,
+    shape = { "crown", 2 },
+    start = { 4, 3, 2 },
+    exit = { 2, 1, 1 },
+    eraser = { 5, 2, 1 },
+    blocks = {
+      { "box", 1, { 2, 1, 2 }, { 2, 2, 2 } },
+      { "box", 7, { 3, 1, 1 }, { 3, 2, 1 } },
+      { "cut", { 1, 0, 3 }, { 1, 0, 3 } },
+    },
+    sun = { { 0.5, 0.1, 0.3, 0.5 }, false, false },
+    glow = { false, false, { 0, -0.6, 0, 0.5 } },
+    hill = { false, { -0.3, 0.06, 3.8, 0.26 }, false },
+  },
+  {
+    stock = "noon",
+    roll = 0,
+    side = 5,
+    shape = { "heapstar", 2 },
+    start = { 4, 2, 2 },
+    exit = { 1, 1, 1 },
+    eraser = { 1, 4, 3 },
+    blocks = {
+      { "box", 7, { 3, 1, 1 }, { 3, 1, 1 } },
+    },
+    sun = { false, { -0.5, 0.16, 0.3, 0.6 }, false },
+    glow = { { 0, 0.6, 0, 0.32 }, false, false },
+    hill = { false, false, { -0.3, 0.06, 4, 0.5 } },
+  },
+  {
+    stock = "night",
+    roll = 1,
+    side = 4,
+    shape = { "room" },
+    start = { 3, 4, 3 },
+    exit = { 3, 1, 1 },
+    curls = { { 1, { 1, 1, 2 } } },
+    blocks = {
+      { "cut", { 3, 2, 0 }, { 3, 2, 0 } },
+    },
+    sun = { false, false, { 0.5, 0.16, 0.27, 0.75 } },
+    glow = { { -0.1, 0.6, 0, 0.32 }, false, false },
+    hill = { false, { -0.31, 0.05, 4.6, 0.26 }, false },
+  },
+  {
+    stock = "night",
+    roll = 2,
+    side = 5,
+    shape = { "rift", 3 },
+    start = { 3, 3, 5 },
+    exit = { 1, 2, 3 },
+    curls = { { 3, { 1, 1, 1 } } },
+    blocks = {
+      { "cut", { 0, 1, 5 }, { 0, 2, 5 } },
+    },
+    sun = { { -0.5, 0.12, 0.28, 0.5 }, false, false },
+    glow = { false, { 0, 0.6, 0, 0.28 }, false },
+    hill = { false, false, { -0.3, 0.05, 4, 0.5 } },
+  },
+  {
+    stock = "night",
+    roll = 0,
+    side = 5,
+    shape = { "crown", 2 },
+    start = { 4, 3, 4 },
+    exit = { 3, 1, 4 },
+    curls = { { 1, { 1, 1, 4 } }, { 3, { 1, 1, 1 } } },
+    blocks = {
+      { "cut", { 2, 3, 0 }, { 2, 3, 0 } },
+    },
+    sun = { false, { 0.5, 0, 0.33, 0.6 }, false },
+    glow = { false, false, { -0.1, 0.6, 0, 0.4 } },
+    hill = { { -0.32, 0.05, 3.6, 0.3 }, false, false },
+  },
+  {
+    stock = "night",
+    roll = 1,
+    side = 4,
+    shape = { "heap", 2 },
+    start = { 4, 2, 4 },
+    exit = { 1, 1, 1 },
+    eraser = { 2, 4, 1 },
+    curls = { { 2, { 1, 4, 1 } } },
+    blocks = {
+      { "box", 2, { 1, 2, 1 }, { 1, 2, 2 } },
+      { "box", 4, { 0, 3, 3 }, { 0, 3, 4 } },
+      { "cut", { 0, 4, 2 }, { 0, 4, 2 } },
+    },
+    sun = { false, { -0.5, 0.2, 0.22, 0.6 }, { 0.5, 0.02, 0.3, 0.75 } },
+    glow = { { 0, 0.6, 0, 0.34 }, false, false },
+    hill = { false, { -0.34, 0.05, 4, 0.24 }, false },
+  },
+}
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Press"><Properties><string name="Name">Press</string><ProtectedString name="Source"><![CDATA[local AssetService = game:GetService("AssetService")
+
+local Digits = require(script.Parent.Digits)
+local Rules = require(script.Parent.Rules)
+
+local Press = {}
+
+local INK = { Color3.fromHex("1482d6"), Color3.fromHex("ff488c"), Color3.fromHex("ffbe14") }
+local PENCIL = Color3.fromHex("6a3df0")
+local STOCK = {
+  morning = { Color3.fromHex("eceadf"), Color3.fromHex("d6d0bb") },
+  evening = { Color3.fromHex("e9e2ea"), Color3.fromHex("cdc0d6") },
+  noon = { Color3.fromHex("e3eadf"), Color3.fromHex("bfd0bd") },
+  night = { Color3.fromHex("e3e8f0"), Color3.fromHex("b4c2d8") },
+}
+local WHITE = Color3.new(1, 1, 1)
+local LIGHT = { Vector3.new(0.42, 1, 0.23), Vector3.new(1, 0.23, 0.42), Vector3.new(0.23, 0.42, 1) }
+local FACES = {
+  { out = Vector3.yAxis, right = -Vector3.xAxis, down = -Vector3.zAxis, side = Enum.NormalId.Top },
+  {
+    out = Vector3.xAxis,
+    right = -Vector3.zAxis,
+    down = -Vector3.yAxis,
+    side = Enum.NormalId.Right,
+  },
+  { out = Vector3.zAxis, right = Vector3.xAxis, down = -Vector3.yAxis, side = Enum.NormalId.Back },
+}
+local ORDER = { 2, 1, 3 }
+local DOTS = { { 8, 2 }, { 2, 8 }, { 8, 0 } }
+
+local SHEET = 1024
+local TILE = 64
+local GUTTER = 2
+local FACE = TILE - 2 * GUTTER
+local BLOCK = 4
+local BLOCKS = FACE / BLOCK
+local SHADES = 8
+local PIXELS = FACE * FACE
+
+Press.INK = INK
+Press.PENCIL = PENCIL
+Press.STOCK = STOCK
+Press.FACES = FACES
+
+local function pause(clock)
+  if os.clock() - clock.at > clock.slice then
+    task.wait()
+    clock.at = os.clock()
+  end
+end
+
+function Press.clock(slice)
+  return { at = os.clock(), slice = slice }
+end
+
+local function mixed(ink, amount)
+  return WHITE:Lerp(ink, amount)
+end
+
+local function times(a, b)
+  return Color3.new(a.R * b.R, a.G * b.G, a.B * b.B)
+end
+
+local function packed(color, alpha)
+  local r, g, b = math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255)
+  return bit32.bor(r, bit32.lshift(g, 8), bit32.lshift(b, 16), bit32.lshift(alpha, 24))
+end
+
+local function struck(paper, levels)
+  local color = paper
+  for ink = 1, 3 do
+    local level = levels[ink]
+    color = times(color, mixed(INK[ink], math.min(level, 2) * 0.48))
+    color = times(color, mixed(INK[ink], math.max(level - 2, 0) * 0.4))
+  end
+  return color
+end
+Press.struck = struck
+
+local screens = {}
+for ink, turn in DOTS do
+  local first, second = buffer.create(PIXELS), buffer.create(PIXELS)
+  for y = 0, FACE - 1 do
+    for x = 0, FACE - 1 do
+      local u, v = (x + 0.5) / FACE, (y + 0.5) / FACE
+      local a = (turn[1] * u + turn[2] * v) * 2 * math.pi
+      local b = (turn[1] * v - turn[2] * u) * 2 * math.pi
+      local at = y * FACE + x
+      local wave = 0.5 + 0.25 * (math.cos(a) + math.cos(b))
+      buffer.writeu8(first, at, math.round((1 - wave) * 255))
+      buffer.writeu8(second, at, math.round(wave * 255))
+    end
+  end
+  screens[ink] = { first, second }
+end
+
+local function palette(stock, solid)
+  local colors = table.create(125)
+  for index = 0, 124 do
+    local levels = { index % 5, (index // 5) % 5, index // 25 }
+    local bare = index == 0 and not solid
+    colors[index] = packed(struck(STOCK[stock][1], levels), if bare then 96 else 255)
+  end
+  return colors
+end
+
+local function shaded(made, from, toward, ink)
+  local x, y, z = math.floor(from.X), math.floor(from.Y), math.floor(from.Z)
+  local size = made.size
+  local solid = made.solid
+  local tx, ty, tz =
+    (x + 1 - from.X) / toward.X, (y + 1 - from.Y) / toward.Y, (z + 1 - from.Z) / toward.Z
+  local dx, dy, dz = 1 / toward.X, 1 / toward.Y, 1 / toward.Z
+  local bit = ink - 1
+  while x < size and y < size and z < size do
+    if bit32.extract(solid[x + size * (y + size * z)], bit) == 1 then
+      return 1
+    end
+    if tx < ty and tx < tz then
+      x += 1
+      tx += dx
+    elseif ty < tz then
+      y += 1
+      ty += dy
+    else
+      z += 1
+      tz += dz
+    end
+  end
+  return 0
+end
+
+local function at(made, where)
+  local size = made.size
+  if math.min(where.X, where.Y, where.Z) < 0 or math.max(where.X, where.Y, where.Z) >= size then
+    return 0
+  end
+  return made.solid[where.X + size * (where.Y + size * where.Z)]
+end
+
+local function strip(levels, side, from, to, level)
+  for run = 0, FACE - 1 do
+    for deep = from, to do
+      local x = if side == 1 then deep elseif side == 2 then FACE - 1 - deep else run
+      local y = if side == 3 then deep elseif side == 4 then FACE - 1 - deep else run
+      buffer.writeu8(levels, y * FACE + x, level)
+    end
+  end
+end
+
+local work = { buffer.create(PIXELS), buffer.create(PIXELS), buffer.create(PIXELS) }
+
+local function fill(levels, ink, tones, hits)
+  local first, second = screens[ink][1], screens[ink][2]
+  for row = 0, BLOCKS - 1 do
+    for column = 0, BLOCKS - 1 do
+      local block = row * BLOCKS + column + 1
+      local tone, hit = tones[block], hits[block]
+      for y = row * BLOCK, row * BLOCK + BLOCK - 1 do
+        for p = y * FACE + column * BLOCK, y * FACE + column * BLOCK + BLOCK - 1 do
+          local over = tone - buffer.readu8(first, p)
+          local level = if over < -16 then 0 elseif over < 16 then 1 else 2
+          if level == 2 and hit > 8 then
+            local again = hit - buffer.readu8(second, p)
+            level = if again < -16 then 2 elseif again < 16 then 3 else 4
+          end
+          buffer.writeu8(levels, p, level)
+        end
+      end
+    end
+  end
+end
+
+local function bilinear(grid, width, u, v)
+  local x, y = math.clamp(u * width - 0.5, 0, width - 1), math.clamp(v * width - 0.5, 0, width - 1)
+  local left, top = math.min(math.floor(x), width - 2), math.min(math.floor(y), width - 2)
+  local a, b = x - left, y - top
+  local index = top * width + left + 1
+  return (grid[index] * (1 - a) + grid[index + 1] * a) * (1 - b)
+    + (grid[index + width] * (1 - a) + grid[index + width + 1] * a) * b
+end
+
+local function toned(made, where, face, ink)
+  local out, right, down = FACES[face].out, FACES[face].right, FACES[face].down
+  local front = where + out
+  local function hard(r, d)
+    return if Rules.inks(at(made, front + right * r + down * d), ink) then 1 else 0
+  end
+  local function crowd(r, d)
+    local a, b = hard(r, 0), hard(0, d)
+    return if a + b == 2 then 1 else (a + b + hard(r, d)) / 3
+  end
+  local corners = { crowd(-1, -1), crowd(1, -1), crowd(-1, 1), crowd(1, 1) }
+  local center = where + Vector3.new(0.5, 0.5, 0.5) + out * 0.504
+  local lit = table.create(SHADES * SHADES)
+  local light = LIGHT[ink]
+  for row = 0, SHADES - 1 do
+    for column = 0, SHADES - 1 do
+      local from = center
+        + right * ((column + 0.5) / SHADES - 0.5)
+        + down * ((row + 0.5) / SHADES - 0.5)
+      table.insert(lit, shaded(made, from, light, ink))
+    end
+  end
+  local floor = face == ink
+  local turn = (ORDER[face] - ORDER[ink]) % 3
+  local base = if floor then 0.8 elseif turn == 1 then 0.15 else 0.26
+  local tones, hits = table.create(BLOCKS * BLOCKS), table.create(BLOCKS * BLOCKS)
+  local sum = 0
+  for row = 0, BLOCKS - 1 do
+    for column = 0, BLOCKS - 1 do
+      local u, v = (column + 0.5) / BLOCKS, (row + 0.5) / BLOCKS
+      local crowded = (corners[1] * (1 - u) + corners[2] * u) * (1 - v)
+        + (corners[3] * (1 - u) + corners[4] * u) * v
+      local dark = math.clamp(bilinear(lit, SHADES, u, v) * 0.6 + crowded * 0.46, 0, 1)
+      sum += dark
+      table.insert(tones, math.round((base + (1 - base) * dark * 0.92) * 255))
+      table.insert(hits, math.round(dark * (if floor then 0.42 else 0.18) * 255))
+    end
+  end
+  local edges = {}
+  for side, step in { -right, right, -down, down } do
+    local raised = Rules.inks(at(made, front + step), ink)
+    local level = Rules.inks(at(made, where + step), ink)
+    edges[side] = if raised then 2 elseif level then 0 else 1
+  end
+  return tones, hits, edges, sum
+end
+
+local function engrave(levels, edges)
+  for side, kind in edges do
+    if kind == 0 then
+      for run = 0, FACE - 1 do
+        local x = if side == 1 then 0 elseif side == 2 then FACE - 1 else run
+        local y = if side == 3 then 0 elseif side == 4 then FACE - 1 else run
+        local p = y * FACE + x
+        buffer.writeu8(levels, p, buffer.readu8(levels, p) // 2)
+      end
+    end
+  end
+  for side, kind in edges do
+    if kind == 2 then
+      strip(levels, side, 0, 0, 3)
+    end
+  end
+  for side, kind in edges do
+    if kind == 1 then
+      strip(levels, side, 0, 2, 4)
+    end
+  end
+end
+
+local function ring(levels)
+  for y = 0, FACE - 1 do
+    for x = 0, FACE - 1 do
+      local away = math.sqrt((x + 0.5 - FACE / 2) ^ 2 + (y + 0.5 - FACE / 2) ^ 2) / FACE
+      if math.abs(away - 0.2) < 0.035 then
+        buffer.writeu8(levels, y * FACE + x, 4)
+      end
+    end
+  end
+end
+
+local function composite(mask, colors)
+  local pixels = buffer.create(TILE * TILE * 4)
+  local first = if Rules.inks(mask, 1) then work[1] else nil
+  local second = if Rules.inks(mask, 2) then work[2] else nil
+  local third = if Rules.inks(mask, 3) then work[3] else nil
+  for y = 0, TILE - 1 do
+    local row = math.clamp(y - GUTTER, 0, FACE - 1) * FACE
+    for x = 0, TILE - 1 do
+      local p = row + math.clamp(x - GUTTER, 0, FACE - 1)
+      local index = (if first then buffer.readu8(first, p) else 0)
+        + (if second then buffer.readu8(second, p) * 5 else 0)
+        + (if third then buffer.readu8(third, p) * 25 else 0)
+      buffer.writeu32(pixels, (y * TILE + x) * 4, colors[index])
+    end
+  end
+  return pixels
+end
+
+local function dashed(ink, paper)
+  local pixels = buffer.create(TILE * TILE * 4)
+  for y = 0, TILE - 1 do
+    for x = 0, TILE - 1 do
+      local u = math.clamp((x - GUTTER + 0.5) / FACE, 0, 1)
+      local v = math.clamp((y - GUTTER + 0.5) / FACE, 0, 1)
+      local across, along = math.min(u, 1 - u), math.min(v, 1 - v)
+      if math.min(across, along) < 0.06 then
+        local run = if across < along then v else u
+        local on = (run * 4 + 0.25) % 1 > 0.5
+        local color = if on then ink else paper
+        if color then
+          buffer.writeu32(pixels, (y * TILE + x) * 4, color)
+        end
+      end
+    end
+  end
+  return pixels
+end
+
+local function inked(mask)
+  return {
+    if Rules.inks(mask, 1) then 4 else 0,
+    if Rules.inks(mask, 2) then 4 else 0,
+    if Rules.inks(mask, 3) then 4 else 0,
+  }
+end
+
+function Press.sheets()
+  local sheets = { images = {}, count = 0, known = {} }
+  function sheets.add(pixels)
+    local per = SHEET // TILE
+    local index = sheets.count % (per * per)
+    if index == 0 then
+      local image = AssetService:CreateEditableImage({ Size = Vector2.new(SHEET, SHEET) })
+      table.insert(sheets.images, image)
+    end
+    sheets.count += 1
+    local corner = Vector2.new(index % per, index // per) * TILE
+    local image = sheets.images[#sheets.images]
+    image:WritePixelsBuffer(corner, Vector2.new(TILE, TILE), pixels)
+    return { image = image, corner = corner + Vector2.new(GUTTER, GUTTER) }
+  end
+  function sheets.destroy()
+    for _, image in sheets.images do
+      image:Destroy()
+    end
+  end
+  return sheets
+end
+
+function Press.lay(tile, parent, side, studs, zindex)
+  local texture = Instance.new("Texture")
+  texture.Face = side
+  texture.StudsPerTileU = SHEET / FACE * studs
+  texture.StudsPerTileV = SHEET / FACE * studs
+  texture.OffsetStudsU = tile.corner.X / FACE * studs
+  texture.OffsetStudsV = tile.corner.Y / FACE * studs
+  texture.TextureContent = Content.fromObject(tile.image)
+  texture.ZIndex = zindex or 1
+  texture.Parent = parent
+  return texture
+end
+
+local function face(made, sheets, where, side, mask, colors, solid, gate)
+  local key = { side, mask, if solid then 1 else 0, if gate then 1 else 0 }
+  local shades = {}
+  for ink = 1, 3 do
+    if Rules.inks(mask, ink) then
+      local tones, hits, edges, sum = toned(made, where, side, ink)
+      if gate then
+        edges = { 1, 1, 1, 1 }
+      end
+      shades[ink] = { tones, hits, edges }
+      table.insert(key, table.concat(edges))
+      table.insert(key, if sum == 0 then "-" else table.concat(tones, " "))
+    end
+  end
+  local name = table.concat(key, "/")
+  local known = sheets.known[name]
+  if known then
+    return known
+  end
+  for ink, shade in shades do
+    fill(work[ink], ink, shade[1], shade[2])
+    engrave(work[ink], shade[3])
+    if gate then
+      ring(work[ink])
+    end
+  end
+  local tile = sheets.add(composite(mask, colors))
+  sheets.known[name] = tile
+  return tile
+end
+
+function Press.faces(made, stock, clock, sheets)
+  local full, thin = palette(stock, true), palette(stock, false)
+  local cells = {}
+  for cell = 0, made.count - 1 do
+    local solid, gate = made.solid[cell], made.gate[cell]
+    if solid == 0 and gate == 0 then
+      continue
+    end
+    local where = Rules.place(made, cell)
+    local laid = { cell = cell, where = where, solid = solid, gate = gate, tiles = {}, away = {} }
+    for side, way in FACES do
+      local covered = at(made, where + way.out)
+      local mask = bit32.band(solid + gate, bit32.bnot(covered))
+      if mask ~= 0 then
+        local colors = if solid == 7 then full else thin
+        laid.tiles[side] = face(made, sheets, where, side, mask, colors, solid == 7, gate ~= 0)
+        if gate ~= 0 then
+          local name = "dash" .. mask
+          local tile = sheets.known[name]
+          if not tile then
+            local ink = packed(struck(STOCK[stock][1], inked(mask)), 255)
+            tile = sheets.add(dashed(ink, packed(STOCK[stock][1], 255)))
+            sheets.known[name] = tile
+          end
+          laid.away[side] = tile
+        end
+        pause(clock)
+      end
+    end
+    if next(laid.tiles) or solid == 7 then
+      table.insert(cells, laid)
+    end
+  end
+  return cells
+end
+
+function Press.trace(sheets)
+  local tile = sheets.known.trace
+  if not tile then
+    tile = sheets.add(dashed(packed(PENCIL, 220), nil))
+    sheets.known.trace = tile
+  end
+  return tile
+end
+
+local function drawn(size, clock, paint)
+  local image = AssetService:CreateEditableImage({ Size = Vector2.new(size, size) })
+  local pixels = buffer.create(size * size * 4)
+  for y = 0, size - 1 do
+    if clock then
+      pause(clock)
+    end
+    for x = 0, size - 1 do
+      local color, alpha = paint((x + 0.5) / size * 2 - 1, (y + 0.5) / size * 2 - 1)
+      if alpha > 0 then
+        buffer.writeu32(pixels, (y * size + x) * 4, packed(color, math.round(alpha * 255)))
+      end
+    end
+  end
+  image:WritePixelsBuffer(Vector2.zero, Vector2.new(size, size), pixels)
+  return image
+end
+
+local function line(away, half)
+  return math.clamp((half - away) / 0.02 + 0.5, 0, 1)
+end
+
+local function cross(x, y, grown)
+  local away = math.sqrt(x * x + y * y)
+  local bars = math.max(
+    line(math.abs(x), 0.045 + grown) * line(math.abs(y), 0.94 + grown),
+    line(math.abs(y), 0.045 + grown) * line(math.abs(x), 0.94 + grown)
+  )
+  return math.max(line(math.abs(away - 0.56), 0.065 + grown), bars), away
+end
+
+function Press.register(stock, home, clock)
+  local paper = STOCK[stock][1]
+  return drawn(160, clock, function(x, y)
+    local levels = {}
+    local most = 0
+    for ink, shift in { { -0.018, 0.012 }, { 0.02, 0.008 }, { 0, -0.022 } } do
+      local value, away = cross(x + shift[1], y + shift[2], 0)
+      if home[ink] then
+        value = math.max(value, line(away, 0.38))
+      end
+      levels[ink] = value * 4
+      most = math.max(most, value)
+    end
+    local halo = cross(x, y, 0.055)
+    return struck(paper, levels), math.max(most, halo)
+  end)
+end
+
+function Press.target(stock, ink, pressed, clock)
+  local paper = STOCK[stock][1]
+  return drawn(128, clock, function(x, y)
+    local away = math.sqrt(x * x + y * y) / 2
+    local value = math.max(line(math.abs(away - 0.39), 0.035), line(math.abs(away - 0.23), 0.03))
+    value = math.max(value, line(away, if pressed then 0.33 else 0.09))
+    local levels = { 0, 0, 0 }
+    levels[ink] = value * 4
+    return struck(paper, levels), line(away, 0.44)
+  end)
+end
+
+local function speckle(x, y)
+  return math.noise(x, y, 3.7) * 0.5 + math.noise(x * 2.3, y * 2.3, 9.1) * 0.5
+end
+
+local function paperground(image, stock, clock)
+  local size = image.Size
+  local width, height = size.X // 4, size.Y // 4
+  local pixels = buffer.create(width * height * 4)
+  local paper, edge = STOCK[stock][1], STOCK[stock][2]
+  for y = 0, height - 1 do
+    pause(clock)
+    for x = 0, width - 1 do
+      local away = math.sqrt((x / width - 0.5) ^ 2 + ((y / height - 0.5) * 0.9) ^ 2)
+      local k = math.clamp((away - 0.25) / 0.55, 0, 1)
+      local shade = paper:Lerp(edge, k * k * (3 - 2 * k))
+      local grain = 0.985 + 0.05 * speckle(x * 0.31, y * 1.37)
+      buffer.writeu32(
+        pixels,
+        (y * width + x) * 4,
+        packed(
+          Color3.new(
+            math.min(1, shade.R * grain),
+            math.min(1, shade.G * grain),
+            math.min(1, shade.B * grain)
+          ),
+          255
+        )
+      )
+    end
+  end
+  local small = AssetService:CreateEditableImage({ Size = Vector2.new(width, height) })
+  small:WritePixelsBuffer(Vector2.zero, small.Size, pixels)
+  image:DrawImageTransformed(
+    size / 2,
+    Vector2.new(size.X / width, size.Y / height),
+    0,
+    small,
+    { CombineType = Enum.ImageCombineType.Overwrite }
+  )
+  small:Destroy()
+end
+
+local function scenery(plate, ink, x, y)
+  local tone = 0
+  local sun, glow, hill = plate.sun[ink], plate.glow[ink], plate.hill[ink]
+  if sun and (x - sun[1]) ^ 2 + (y - sun[2]) ^ 2 < sun[3] ^ 2 then
+    tone = sun[4] * (1 - 0.5 * (y - sun[2] + sun[3]) / (2 * sun[3]))
+  end
+  if glow then
+    local k = math.clamp((y - glow[1]) / (glow[2] - glow[1]), 0, 1)
+    tone = math.max(tone, glow[4] * k ^ 1.5)
+  end
+  if hill then
+    local top = hill[1]
+      + hill[2] * (0.6 * math.sin(x * hill[3]) + 0.4 * math.sin(x * hill[3] * 2.3 + 1.7))
+    if y < top then
+      tone = math.max(tone, hill[4] * (0.7 + 0.3 * math.min(1, (top - y) * 4)))
+    end
+  end
+  return tone
+end
+
+local ANGLES = { math.rad(15), math.rad(75), 0 }
+
+local function rows(text)
+  local spans = {}
+  for count, runs in string.gmatch(text, "(%d+):([%d ]*)") do
+    local edges = {}
+    for edge in string.gmatch(runs, "%d+") do
+      table.insert(edges, tonumber(edge) / 1000)
+    end
+    for _ = 1, tonumber(count) do
+      table.insert(spans, edges)
+    end
+  end
+  return spans
+end
+
+Press.rows = rows
+
+local function numeral(image, number, ink, center, baseline, em, pitch, clock)
+  local digits = string.split(tostring(number), "")
+  local width = 0
+  for _, digit in digits do
+    width += Digits[tonumber(digit)].width * em
+  end
+  local left = center - width / 2
+  local top = baseline - Digits.top * em
+  local tall = (Digits.top - Digits.bottom) * em
+  local corner = Vector2.new(math.max(0, math.floor(left)), math.max(0, math.floor(top)))
+  local size = Vector2.new(
+    math.min(image.Size.X - corner.X, math.ceil(width) + 1),
+    math.min(image.Size.Y - corner.Y, math.ceil(tall) + 1)
+  )
+  local pixels = image:ReadPixelsBuffer(corner, size)
+  local color = mixed(INK[ink], 0.9)
+  local cos, sin =
+    math.cos(ANGLES[ink]) * 2 * math.pi / pitch, math.sin(ANGLES[ink]) * 2 * math.pi / pitch
+  local tint = { color.R, color.G, color.B }
+  for _, name in digits do
+    local digit = tonumber(name)
+    local spans = rows(Digits[digit].rows)
+    for y = 0, size.Y - 1 do
+      pause(clock)
+      local edges = spans[math.floor((y + corner.Y - top) / tall * #spans) + 1]
+      for run = 1, if edges then #edges else 0, 2 do
+        local from = math.max(0, math.round(left + edges[run] * em - corner.X))
+        local to = math.min(size.X - 1, math.round(left + edges[run + 1] * em - corner.X) - 1)
+        for x = from, to do
+          local px, py = x + corner.X, y + corner.Y
+          local wave = math.cos(px * cos - py * sin) + math.cos(px * sin + py * cos)
+          local cover = math.clamp(wave * 1.3 + 0.62, 0, 1)
+          if cover > 0 then
+            local p = (y * size.X + x) * 4
+            for channel = 0, 2 do
+              local before = buffer.readu8(pixels, p + channel)
+              local after = before * (1 - cover + cover * tint[channel + 1])
+              buffer.writeu8(pixels, p + channel, math.round(after))
+            end
+          end
+        end
+      end
+    end
+    left += Digits[digit].width * em
+  end
+  image:WritePixelsBuffer(corner, size, pixels)
+end
+
+function Press.backdrop(plate, number, aspect, bleed, clock)
+  local size = if aspect >= 1
+    then Vector2.new(SHEET, math.round(SHEET / aspect))
+    else Vector2.new(math.round(SHEET * aspect), SHEET)
+  local image = AssetService:CreateEditableImage({ Size = size })
+  paperground(image, plate.stock, clock)
+  pause(clock)
+  local unit = size.Y / bleed
+  local pitch = math.max(unit * 0.0107, 5)
+  local middle = size / 2
+  local reach = math.ceil(middle.Magnitude / pitch)
+  for ink = 1, 3 do
+    local cos, sin = math.cos(ANGLES[ink]), math.sin(ANGLES[ink])
+    local color = mixed(INK[ink], 0.9)
+    for row = -reach, reach do
+      for column = -reach, reach do
+        local a, b = column * pitch, row * pitch
+        local x, y = middle.X + a * cos + b * sin, middle.Y - a * sin + b * cos
+        if x > -pitch and y > -pitch and x < size.X + pitch and y < size.Y + pitch then
+          local tone = scenery(plate, ink, (x - middle.X) / unit, (middle.Y - y) / unit)
+          if tone > 0.015 then
+            image:DrawCircle(
+              Vector2.new(x, y),
+              pitch * math.sqrt(tone / math.pi),
+              color,
+              0,
+              Enum.ImageCombineType.Multiply,
+              Enum.AntiAliasing.Enabled,
+              Enum.ImageAlphaType.LockCanvasAlpha
+            )
+          end
+        end
+      end
+      pause(clock)
+    end
+  end
+  local narrow = aspect < 1
+  local em = unit * (if narrow then 0.26 else 0.74) * (if number > 9 then 0.8 else 1)
+  local across = if narrow then -0.27 elseif number % 2 == 0 then 0.29 else -0.295
+  local baseline = if narrow then 0.955 else 0.065 + em / unit * 0.88
+  numeral(
+    image,
+    number,
+    plate.roll + 1,
+    middle.X + across * (size.X / bleed),
+    middle.Y + (baseline - 0.5) * unit,
+    em,
+    pitch,
+    clock
+  )
+  return image
+end
+
+return Press
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Reel"><Properties><string name="Name">Reel</string><ProtectedString name="Source"><![CDATA[local HttpService = game:GetService("HttpService")
+
+local Digits = require(script.Parent.Digits)
+
+local Reel = {}
+
+function Reel.plate(made, plate, number, patches)
+  local cells, gates = table.create(made.count), table.create(made.count)
+  for cell = 0, made.count - 1 do
+    local gate = made.gate[cell]
+    cells[cell + 1] = if cell == made.rub then "0" else tostring(made.solid[cell])
+    gates[cell + 1] = if made.bridge[cell] then string.char(96 + gate) else tostring(gate)
+  end
+  local curls, marks, drawn, digits = {}, {}, {}, {}
+  for cell, kind in made.curl do
+    table.insert(curls, { cell, kind })
+  end
+  for cell in made.mark do
+    table.insert(marks, cell)
+  end
+  for cell in patches do
+    table.insert(drawn, cell)
+  end
+  for _, digit in string.split(tostring(number), "") do
+    table.insert(digits, Digits[tonumber(digit)])
+  end
+  print("Plate " .. HttpService:JSONEncode({
+    number = number,
+    size = made.size,
+    roll = plate.roll,
+    cells = table.concat(cells),
+    gates = table.concat(gates),
+    curls = curls,
+    marks = marks,
+    exit = made.exit,
+    start = made.start,
+    rub = made.rub,
+    patches = drawn,
+    sun = plate.sun,
+    glow = plate.glow,
+    hill = plate.hill,
+    digits = digits,
+  }))
+end
+
+local line = {}
+local count = 0
+
+local function add(value)
+  count += 1
+  line[count] = string.format("%.4f", value)
+end
+
+local function vector(value)
+  add(value.X)
+  add(value.Y)
+  add(value.Z)
+end
+
+local function color(value)
+  add(value.R)
+  add(value.G)
+  add(value.B)
+end
+
+local function person(self)
+  add(if self.shown then 1 else 0)
+  if not self.shown then
+    return
+  end
+  local pose = self:pose()
+  local fold = pose.fold
+  vector(pose.at)
+  vector(pose.up)
+  vector(pose.forward)
+  add(pose.fade)
+  add(pose.crouch)
+  add(pose.nod)
+  add((if fold then fold.floor else self.floor) - 1)
+  add((if fold then fold.next else self.floor) - 1)
+  vector(if fold then fold.at else Vector3.zero)
+  add(if fold then fold.radius else 0)
+  for _, track in pose.tracks do
+    for _, value in track do
+      add(value)
+    end
+  end
+end
+
+function Reel.frame(shot)
+  count = 0
+  for _, value in shot.numbers do
+    add(value)
+  end
+  vector(shot.eye)
+  vector(shot.right)
+  vector(shot.up)
+  vector(shot.back)
+  color(shot.paper)
+  color(shot.edge)
+  for ink = 1, 3 do
+    add(if shot.homes[ink] then 1 else 0)
+  end
+  for ink = 1, 3 do
+    add(shot.lay[ink])
+  end
+  for _, value in shot.panel do
+    add(value)
+  end
+  local rubber = shot.rubber
+  add(rubber.size)
+  vector(rubber.at)
+  vector(rubber.up)
+  add(rubber.spin)
+  for ink = 1, 3 do
+    person(shot.selves[ink])
+  end
+  print("Frame " .. table.concat(line, " ", 1, count))
+end
+
+return Reel
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Room"><Properties><string name="Name">Room</string><ProtectedString name="Source"><![CDATA[local Workspace = game:GetService("Workspace")
+
+local Actor = require(script.Parent.Actor)
+local Rules = require(script.Parent.Rules)
+
+local Room = {}
+Room.__index = Room
+
+local CELL = 4
+
+function Room.new()
+  local self = setmetatable({}, Room)
+  self.sheet = Actor.plain(Workspace, Color3.new(1, 1, 1))
+  self.sheet.Name = "Paper"
+  return self
+end
+
+function Room:fill(made)
+  if self.blocks then
+    self.blocks:Destroy()
+  end
+  self.blocks = Instance.new("Folder")
+  self.blocks.Name = "Blocks"
+  self.gates = {}
+  for cell = 0, made.count - 1 do
+    local gated = made.gate[cell] ~= 0
+    if (made.solid[cell] ~= 0 and cell ~= made.rub) or gated then
+      local part = Actor.plain(self.blocks, Color3.new())
+      part.Name = "Block"
+      part.Size = Vector3.one * CELL
+      part.Position = (Rules.place(made, cell) + Vector3.one / 2) * CELL
+      part.Transparency = 1
+      part.CanCollide = not gated
+      if gated then
+        self.gates[part] = made.bridge[cell]
+      end
+    end
+  end
+  self.blocks.Parent = Workspace
+end
+
+function Room:gate(open)
+  for part, bridge in self.gates do
+    part.CanCollide = open == bridge
+  end
+end
+
+function Room:hang(eye, right, up, back, away, size, color)
+  self.sheet.Color = color
+  self.sheet.Size = Vector3.new(size.X, size.Y, 0.2)
+  self.sheet.CFrame = CFrame.fromMatrix(eye - back * away, -right, up, -back)
+end
+
+return Room
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Rules"><Properties><string name="Name">Rules</string><ProtectedString name="Source"><![CDATA[local Rules = {}
+
+local UP = { Vector3.yAxis, Vector3.xAxis, Vector3.zAxis }
+local STEP = {
+  Vector3.xAxis,
+  -Vector3.xAxis,
+  Vector3.yAxis,
+  -Vector3.yAxis,
+  Vector3.zAxis,
+  -Vector3.zAxis,
+}
+local RISE = { 3, 1, 5 }
+local CURLS = { { 1, 2 }, { 2, 3 }, { 1, 3 } }
+local DEAD, HOME = -1, -2
+local UNTOUCHED = -1
+
+Rules.UP = UP
+Rules.STEP = STEP
+Rules.RISE = RISE
+Rules.CURLS = CURLS
+Rules.DEAD = DEAD
+Rules.HOME = HOME
+
+local function inks(mask, ink)
+  return bit32.btest(mask, bit32.lshift(1, ink - 1))
+end
+Rules.inks = inks
+
+function Rules.axis(direction)
+  return (direction + 1) // 2
+end
+local axis = Rules.axis
+
+local function level(plate)
+  local size = plate.size
+  local count = size * size * size
+  local function id(x, y, z)
+    return x + size * (y + size * z)
+  end
+  local made = {
+    size = size,
+    count = count,
+    id = id,
+    solid = table.create(count, 0),
+    gate = table.create(count, 0),
+    bridge = {},
+    mark = {},
+    curl = {},
+    eraser = nil,
+    rub = UNTOUCHED,
+    gated = false,
+    marked = false,
+  }
+  for cell = 0, count - 1 do
+    made.solid[cell] = 0
+    made.gate[cell] = 0
+  end
+  local function each(from, to, visit)
+    to = to or from
+    for z = math.min(from[3], to[3]), math.max(from[3], to[3]) do
+      for y = math.min(from[2], to[2]), math.max(from[2], to[2]) do
+        for x = math.min(from[1], to[1]), math.max(from[1], to[1]) do
+          if math.min(x, y, z) >= 0 and math.max(x, y, z) < size then
+            visit(id(x, y, z))
+          end
+        end
+      end
+    end
+  end
+  local tools = {}
+  function tools.box(mask, from, to)
+    each(from, to, function(cell)
+      made.solid[cell] = mask
+      made.gate[cell] = 0
+    end)
+  end
+  function tools.cut(from, to)
+    tools.box(0, from, to)
+  end
+  local function gate(mask, from, to, bridge)
+    made.gated = true
+    each(from, to, function(cell)
+      made.solid[cell] = 0
+      made.gate[cell] = mask
+      made.bridge[cell] = bridge
+    end)
+  end
+  function tools.bridge(mask, from, to)
+    gate(mask, from, to, true)
+  end
+  function tools.door(mask, from, to)
+    gate(mask, from, to, false)
+  end
+  function tools.mark(at)
+    made.gated = true
+    made.mark[id(unpack(at))] = true
+  end
+  function tools.curl(kind, at)
+    made.curl[id(unpack(at))] = kind
+  end
+  plate.make(tools)
+  made.start = id(unpack(plate.start))
+  made.exit = id(unpack(plate.exit))
+  made.eraser = plate.eraser and id(unpack(plate.eraser))
+  made.near = {}
+  for direction, step in STEP do
+    local near = table.create(count, -1)
+    for cell = 0, count - 1 do
+      local x = cell % size + step.X
+      local y = (cell // size) % size + step.Y
+      local z = cell // (size * size) + step.Z
+      local outside = math.min(x, y, z) < 0 or math.max(x, y, z) >= size
+      near[cell] = if outside then -1 else id(x, y, z)
+    end
+    made.near[direction] = near
+  end
+  return made
+end
+Rules.level = level
+
+function Rules.place(made, cell)
+  local size = made.size
+  return Vector3.new(cell % size, (cell // size) % size, cell // (size * size))
+end
+
+function Rules.cell(made, state)
+  return state % made.count
+end
+
+function Rules.floor(made, state)
+  return state // made.count + 1
+end
+local floorOf = Rules.floor
+
+local function solid(made, cell, ink, open)
+  if cell < 0 or cell == made.rub then
+    return false
+  end
+  if inks(made.solid[cell], ink) then
+    return true
+  end
+  if inks(made.gate[cell], ink) then
+    return open == made.bridge[cell]
+  end
+  return false
+end
+Rules.solid = solid
+
+local function held(made, selves)
+  if not made.gated then
+    return false
+  end
+  local open, alive = false, 0
+  for ink = 1, 3 do
+    local state = selves[ink]
+    if state ~= DEAD then
+      alive += 1
+    end
+    if state >= 0 then
+      local cell = state % made.count
+      if made.mark[cell] then
+        open = true
+      end
+      if made.bridge[cell] == false and inks(made.gate[cell], ink) then
+        open = true
+      end
+    end
+  end
+  return open or alive == 1
+end
+Rules.held = held
+
+local function settle(made, cell, ink, floor, open, path)
+  local above = made.near[RISE[floor]]
+  local below = made.near[RISE[floor] + 1]
+  while cell >= 0 and solid(made, cell, ink, open) do
+    cell = above[cell]
+    if path and cell >= 0 then
+      table.insert(path, cell)
+    end
+  end
+  if cell < 0 then
+    return DEAD
+  end
+  if cell == made.exit then
+    return HOME
+  end
+  while true do
+    if cell == made.eraser and made.rub == UNTOUCHED then
+      made.rub = -1 - ink
+    end
+    local under = below[cell]
+    if under < 0 then
+      return DEAD
+    end
+    if solid(made, under, ink, open) then
+      return cell
+    end
+    cell = under
+    if path then
+      table.insert(path, cell)
+    end
+    if cell == made.exit then
+      return HOME
+    end
+  end
+end
+
+local function walk(made, cell, ink, floor, direction, open)
+  if axis(direction) == axis(RISE[floor]) then
+    return cell
+  end
+  local ahead = made.near[direction][cell]
+  if ahead < 0 then
+    return DEAD
+  end
+  if not solid(made, ahead, ink, open) then
+    return ahead
+  end
+  local above = made.near[RISE[floor]]
+  local top, head = above[ahead], above[cell]
+  if top < 0 or head < 0 or solid(made, top, ink, open) or solid(made, head, ink, open) then
+    return cell
+  end
+  return top
+end
+
+local function rest(made, selves, paths, before)
+  local turned = {}
+  for _ = 1, 12 do
+    local open = held(made, selves)
+    local moved = false
+    for ink = 1, 3 do
+      local state = selves[ink]
+      if state < 0 then
+        continue
+      end
+      local floor = floorOf(made, state)
+      local cell = settle(made, state % made.count, ink, floor, open, paths and paths[ink])
+      local after = if cell < 0 then cell else cell + (floor - 1) * made.count
+      if after ~= state then
+        selves[ink] = after
+        moved = true
+      end
+      local curl = after >= 0 and not turned[ink] and made.curl[cell]
+      if curl and not (before and before[ink] == after) then
+        local pair = CURLS[curl]
+        local other = if floor == pair[1] then pair[2] elseif floor == pair[2] then pair[1] else nil
+        if other then
+          turned[ink] = other
+          selves[ink] = cell + (other - 1) * made.count
+          moved = true
+        end
+      end
+    end
+    if not moved and held(made, selves) == open then
+      break
+    end
+  end
+  return turned
+end
+
+function Rules.press(made, selves, direction)
+  made.rub = selves.rub
+  local open = held(made, selves)
+  local after = table.clone(selves)
+  local paths = { {}, {}, {} }
+  local erased
+  for ink = 1, 3 do
+    local state = selves[ink]
+    if state < 0 then
+      continue
+    end
+    local cell = state % made.count
+    local floor = floorOf(made, state)
+    local to = walk(made, cell, ink, floor, direction, open)
+    local ahead = made.near[direction][cell]
+    if
+      to == cell
+      and made.rub == -1 - ink
+      and axis(direction) ~= axis(RISE[floor])
+      and made.solid[ahead] ~= 0
+    then
+      erased = ahead
+    end
+    after[ink] = if to == made.exit
+      then HOME
+      elseif to < 0 then DEAD
+      else to + (floor - 1) * made.count
+    if to >= 0 and to ~= cell then
+      table.insert(paths[ink], to)
+    end
+  end
+  if erased then
+    made.rub = erased
+  end
+  local turned = rest(made, after, paths, selves)
+  after.rub = made.rub
+  return { selves = after, paths = paths, turned = turned, erased = erased }
+end
+
+function Rules.waiting(made)
+  local selves = { made.start, made.start + made.count, made.start + 2 * made.count }
+  selves.rub = UNTOUCHED
+  return selves
+end
+
+function Rules.begin(made)
+  made.rub = UNTOUCHED
+  local selves = Rules.waiting(made)
+  local paths = { {}, {}, {} }
+  local turned = rest(made, selves, paths)
+  selves.rub = made.rub
+  return { selves = selves, paths = paths, turned = turned }
+end
+
+return Rules
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="Shapes"><Properties><string name="Name">Shapes</string><ProtectedString name="Source"><![CDATA[local Shapes = {}
+
+local function room(tools, n)
+  tools.box(7, { 0, 0, 0 }, { n, 0, n })
+  tools.box(7, { 0, 0, 0 }, { 0, n, n })
+  tools.box(7, { 0, 0, 0 }, { n, n, 0 })
+end
+
+local function star(tools, n, k)
+  for i = 0, n do
+    for j = 0, math.min(n, n + k - i) do
+      tools.box(7, { i, 0, j })
+      tools.box(7, { 0, i, j })
+      tools.box(7, { i, j, 0 })
+    end
+  end
+end
+
+local function pile(tools, n, k)
+  for x = 1, n do
+    for y = 1, n do
+      for z = 1, n do
+        if x + y + z - 3 < k then
+          tools.box(7, { x, y, z })
+        end
+      end
+    end
+  end
+end
+
+local shapes = {
+  room = room,
+  star = star,
+}
+
+function shapes.heap(tools, n, k)
+  room(tools, n)
+  pile(tools, n, k)
+end
+
+function shapes.heapstar(tools, n, k)
+  star(tools, n, n - 3)
+  pile(tools, n, k)
+end
+
+function shapes.rift(tools, n, k)
+  star(tools, n, n - 2)
+  tools.cut({ k, 0, 1 }, { k, 0, 2 })
+  tools.cut({ 0, 1, k }, { 0, 2, k })
+  tools.cut({ 1, k, 0 }, { 2, k, 0 })
+end
+
+function shapes.crown(tools, n, k)
+  room(tools, n)
+  for i = k, n, 2 do
+    tools.cut({ i, 0, n })
+    tools.cut({ n, i, 0 })
+    tools.cut({ 0, n, i })
+    tools.cut({ n, 0, i })
+    tools.cut({ i, n, 0 })
+    tools.cut({ 0, i, n })
+  end
+end
+
+function shapes.windows(tools, n, k)
+  room(tools, n)
+  tools.cut({ k, 0, k }, { k + 1, 0, k + 1 })
+  tools.cut({ 0, k, k }, { 0, k + 1, k + 1 })
+  tools.cut({ k, k, 0 }, { k + 1, k + 1, 0 })
+end
+
+function Shapes.plate(given)
+  local plate = table.clone(given)
+  plate.size = given.side + 3
+  function plate.make(tools)
+    shapes[given.shape[1]](tools, given.side, given.shape[2])
+    local x, y, z = unpack(given.exit)
+    local corner = { x - 1, y - 1, z - 1 }
+    tools.box(7, corner, { x - 1, y, z })
+    tools.box(7, corner, { x, y - 1, z })
+    tools.box(7, corner, { x, y, z - 1 })
+    for _, block in given.blocks do
+      tools[block[1]](select(2, unpack(block)))
+    end
+    if given.mark then
+      tools.mark(given.mark)
+    end
+    for _, curl in given.curls or {} do
+      tools.curl(curl[1], curl[2])
+    end
+    tools.cut(given.exit)
+  end
+  return plate
+end
+
+return Shapes
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="View"><Properties><string name="Name">View</string><ProtectedString name="Source"><![CDATA[local Rules = require(script.Parent.Rules)
+
+local View = {}
+
+local BACK = Vector3.one.Unit
+local THIRD = 2 * math.pi / 3
+local LENS = 0.24
+local BLEED = 1.16
+
+View.BACK = BACK
+View.THIRD = THIRD
+View.BLEED = BLEED
+View.LENS = LENS
+
+local function spun(vector, axis, angle)
+  return CFrame.fromAxisAngle(axis, angle):VectorToWorldSpace(vector)
+end
+
+function View.basis(turn, yaw, pitch)
+  local up = spun((Vector3.yAxis - BACK * BACK.Y).Unit, BACK, turn)
+  local right = up:Cross(BACK)
+  local back = spun(BACK, up, yaw)
+  right = spun(right, up, yaw)
+  back = spun(back, right, pitch)
+  return right, spun(up, right, pitch), back
+end
+local basis = View.basis
+
+function View.facing(made, turn)
+  local right, up = basis(turn, 0, 0)
+  local low, high = Vector3.one * math.huge, -Vector3.one * math.huge
+  local left, far, bottom, top = math.huge, -math.huge, math.huge, -math.huge
+  for cell = 0, made.count - 1 do
+    if made.solid[cell] ~= 0 or made.gate[cell] ~= 0 then
+      local at = Rules.place(made, cell)
+      low, high = low:Min(at), high:Max(at + Vector3.one)
+      for corner = 0, 7 do
+        local point = at
+          + Vector3.new(
+            bit32.extract(corner, 0),
+            bit32.extract(corner, 1),
+            bit32.extract(corner, 2)
+          )
+        local across, along = right:Dot(point), up:Dot(point)
+        left, far = math.min(left, across), math.max(far, across)
+        bottom, top = math.min(bottom, along), math.max(top, along)
+      end
+    end
+  end
+  local middle = (low + high) / 2
+  return {
+    at = right * (left + far) / 2 + up * (bottom + top) / 2 + BACK * middle:Dot(BACK),
+    width = far - left,
+    height = top - bottom,
+  }
+end
+
+function View.span(facing, aspect)
+  local narrow = aspect < 1
+  local wide, tall = if narrow then 0.92 else 0.54, if narrow then 0.52 else 0.84
+  return math.max(facing.height / tall, facing.width / (wide * aspect)) * 1.03
+end
+
+local KEYS = {
+  Vector2.new(0, 1),
+  Vector2.new(0.866, 0.5),
+  Vector2.new(0.866, -0.5),
+  Vector2.new(0, -1),
+  Vector2.new(-0.866, -0.5),
+  Vector2.new(-0.866, 0.5),
+}
+
+function View.toward(screen, turn)
+  local best, most = 1, -math.huge
+  for index, key in KEYS do
+    local match = key:Dot(screen)
+    if match > most then
+      best, most = index, match
+    end
+  end
+  local right, up = basis(turn, 0, 0)
+  local way, close = 1, -math.huge
+  for direction, step in Rules.STEP do
+    local match = right:Dot(step) * KEYS[best].X + up:Dot(step) * KEYS[best].Y
+    if match > close then
+      way, close = direction, match
+    end
+  end
+  return way
+end
+View.KEYS = KEYS
+
+return View
+]]></ProtectedString></Properties></Item>
+</Item>
+</Item></Item>
+</roblox>

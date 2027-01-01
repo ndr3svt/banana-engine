@@ -115,6 +115,12 @@ Open [the launch site](http://127.0.0.1:4173/?play&nocore&nativeResolution&sharp
 node examples/offset/run.mjs
 ```
 
+[Offset Me 3D in newsprint](examples/newsprint/README.md) plays the same plates with real people in motion, lit and printed like newspaper photographs by an add-on of the page.
+
+```sh
+node examples/newsprint/run.mjs
+```
+
 ## Contribute
 
 Follow the [contribution steps](CONTRIBUTING.md) to fix a difference with Studio, alone or with a coding agent.

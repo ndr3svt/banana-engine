@@ -38,6 +38,7 @@ node_modules/
 !/web/baseplate.rbxlx
 !/examples/catch.rbxlx
 !/examples/offset.rbxlx
+!/examples/newsprint.rbxlx
 !/scripts/fixtures/BananaPhysics.rbxlx
 !/parity/**/*.rbxl
 
