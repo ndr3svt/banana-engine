@@ -1,10 +1,13 @@
+local GuiService = game:GetService("GuiService")
 local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Actor = require(script.Actor)
 local Bodies = require(script.Bodies)
+local Dial = require(script.Dial)
 local Plates = require(script.Plates)
 local Press = require(script.Press)
 local Rules = require(script.Rules)
@@ -82,13 +85,13 @@ local function bake(number, slice)
     entry.made = Rules.level(plate)
     entry.sheets = Press.sheets()
     entry.cells = Press.faces(entry.made, plate.stock, entry.clock, entry.sheets)
-    entry.register = Press.register(plate.stock, {})
+    entry.register = Press.register(plate.stock, {}, entry.clock)
     entry.targets = {}
     if plate.mark then
       for ink = 1, 3 do
         entry.targets[ink] = {
-          Press.target(plate.stock, ink, false),
-          Press.target(plate.stock, ink, true),
+          Press.target(plate.stock, ink, false, entry.clock),
+          Press.target(plate.stock, ink, true, entry.clock),
         }
       end
     end
@@ -586,6 +589,7 @@ local function press(direction)
     end
   end
   game_.buffer = nil
+  game_.dial:flash(direction, sight.toward)
   local made = game_.made
   local was = game_.selves
   local shot = snapshot(was)
@@ -740,8 +744,40 @@ local function toward(screen)
   return done
 end
 
+local function pointed(input)
+  if input.UserInputType == Enum.UserInputType.Touch then
+    return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+  elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+    return UserInputService:GetMouseLocation()
+  end
+  return nil
+end
+
+local function handled(input)
+  local at = pointed(input)
+  if not at then
+    return false
+  end
+  local wedge, ink = game_.dial:wedge(at), game_.dial:swatch(at)
+  if wedge then
+    held = { input = input, screen = View.KEYS[wedge], spent = -0.12 }
+    toward(held.screen)
+  elseif ink then
+    game_.peek = input
+    only(ink)
+  end
+  return wedge ~= nil or ink ~= nil
+end
+
+local function released(a, b)
+  return a == b or (a and a.UserInputType == b.UserInputType and not touches[a])
+end
+
 UserInputService.InputBegan:Connect(function(input)
   local key = input.KeyCode
+  if handled(input) then
+    return
+  end
   if input.UserInputType == Enum.UserInputType.Touch then
     fingers += 1
     touches[input] = Vector2.new(input.Position.X, input.Position.Y)
@@ -796,8 +832,12 @@ UserInputService.InputEnded:Connect(function(input)
     touches[input] = nil
     fingers = math.max(0, fingers - 1)
   end
-  if held and held.key == input.KeyCode then
+  if held and (held.key == input.KeyCode or released(held.input, input)) then
     held = nil
+  end
+  if game_.peek and released(game_.peek, input) then
+    game_.peek = nil
+    only(nil)
   end
   if WORLDS[input.KeyCode] then
     only(nil)
@@ -1004,9 +1044,16 @@ local function frame(dt)
     flow(dt)
   end
   look(dt)
+  game_.dial:layout(camera.ViewportSize)
   if not game_.stage then
     return
   end
+  local floors, lost = {}, {}
+  for ink, self in selves do
+    floors[ink] = self.floor
+    lost[ink] = game_.selves[ink] == DEAD
+  end
+  game_.dial:update(dt, sight.toward, game_.entry.plate.stock, floors, lost)
   for _, self in selves do
     animate(self, dt)
     pose(self)
@@ -1020,6 +1067,10 @@ local function frame(dt)
   retouch()
 end
 
+game_.dial = Dial.new(
+  Players.LocalPlayer:WaitForChild("PlayerGui"),
+  UserInputService.KeyboardEnabled or not UserInputService.TouchEnabled
+)
 Lighting.GlobalShadows = false
 Workspace.Gravity = 0
 for _, self in selves do

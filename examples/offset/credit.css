@@ -12,18 +12,20 @@ html.fill body {
 }
 #credit {
   position: fixed;
-  right: 14px;
-  bottom: 10px;
+  left: 14px;
+  bottom: 12px;
   z-index: 3;
   display: flex;
   gap: 12px;
+  padding: 5px 7px;
+  background: #eceadf;
   font:
     500 11px / 1 system-ui,
     sans-serif;
 }
 #credit a {
   color: #1b1410;
-  opacity: 0.55;
+  opacity: 0.75;
   text-decoration: none;
 }
 #credit a:hover,

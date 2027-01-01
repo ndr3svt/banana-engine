@@ -20,6 +20,7 @@ function swapped(name, changes) {
 }
 
 swapped('index.html', [
+  ['<title>Rook local test</title>', '<title>Offset Me 3D</title>'],
   [
     '<meta charset=utf-8>',
     '<meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">',

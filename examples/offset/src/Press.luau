@@ -419,10 +419,13 @@ function Press.trace(sheets)
   return tile
 end
 
-local function drawn(size, paint)
+local function drawn(size, clock, paint)
   local image = AssetService:CreateEditableImage({ Size = Vector2.new(size, size) })
   local pixels = buffer.create(size * size * 4)
   for y = 0, size - 1 do
+    if clock then
+      pause(clock)
+    end
     for x = 0, size - 1 do
       local color, alpha = paint((x + 0.5) / size * 2 - 1, (y + 0.5) / size * 2 - 1)
       if alpha > 0 then
@@ -447,9 +450,9 @@ local function cross(x, y, grown)
   return math.max(line(math.abs(away - 0.56), 0.065 + grown), bars), away
 end
 
-function Press.register(stock, home)
+function Press.register(stock, home, clock)
   local paper = STOCK[stock][1]
-  return drawn(160, function(x, y)
+  return drawn(160, clock, function(x, y)
     local levels = {}
     local most = 0
     for ink, shift in { { -0.018, 0.012 }, { 0.02, 0.008 }, { 0, -0.022 } } do
@@ -465,9 +468,9 @@ function Press.register(stock, home)
   end)
 end
 
-function Press.target(stock, ink, pressed)
+function Press.target(stock, ink, pressed, clock)
   local paper = STOCK[stock][1]
-  return drawn(128, function(x, y)
+  return drawn(128, clock, function(x, y)
     local away = math.sqrt(x * x + y * y) / 2
     local value = math.max(line(math.abs(away - 0.39), 0.035), line(math.abs(away - 0.23), 0.03))
     value = math.max(value, line(away, if pressed then 0.33 else 0.09))
@@ -481,12 +484,13 @@ local function speckle(x, y)
   return math.noise(x, y, 3.7) * 0.5 + math.noise(x * 2.3, y * 2.3, 9.1) * 0.5
 end
 
-local function paperground(image, stock)
+local function paperground(image, stock, clock)
   local size = image.Size
   local width, height = size.X // 4, size.Y // 4
   local pixels = buffer.create(width * height * 4)
   local paper, edge = STOCK[stock][1], STOCK[stock][2]
   for y = 0, height - 1 do
+    pause(clock)
     for x = 0, width - 1 do
       local away = math.sqrt((x / width - 0.5) ^ 2 + ((y / height - 0.5) * 0.9) ^ 2)
       local k = math.clamp((away - 0.25) / 0.55, 0, 1)
@@ -540,9 +544,9 @@ end
 
 local ANGLES = { math.rad(15), math.rad(75), 0 }
 
-local function rows(digit)
+local function rows(text)
   local spans = {}
-  for count, runs in string.gmatch(Digits[digit].rows, "(%d+):([%d ]*)") do
+  for count, runs in string.gmatch(text, "(%d+):([%d ]*)") do
     local edges = {}
     for edge in string.gmatch(runs, "%d+") do
       table.insert(edges, tonumber(edge) / 1000)
@@ -554,7 +558,9 @@ local function rows(digit)
   return spans
 end
 
-local function numeral(image, number, ink, center, baseline, em, pitch)
+Press.rows = rows
+
+local function numeral(image, number, ink, center, baseline, em, pitch, clock)
   local digits = string.split(tostring(number), "")
   local width = 0
   for _, digit in digits do
@@ -575,8 +581,9 @@ local function numeral(image, number, ink, center, baseline, em, pitch)
   local tint = { color.R, color.G, color.B }
   for _, name in digits do
     local digit = tonumber(name)
-    local spans = rows(digit)
+    local spans = rows(Digits[digit].rows)
     for y = 0, size.Y - 1 do
+      pause(clock)
       local edges = spans[math.floor((y + corner.Y - top) / tall * #spans) + 1]
       for run = 1, if edges then #edges else 0, 2 do
         local from = math.max(0, math.round(left + edges[run] * em - corner.X))
@@ -606,7 +613,7 @@ function Press.backdrop(plate, number, aspect, bleed, clock)
     then Vector2.new(SHEET, math.round(SHEET / aspect))
     else Vector2.new(math.round(SHEET * aspect), SHEET)
   local image = AssetService:CreateEditableImage({ Size = size })
-  paperground(image, plate.stock)
+  paperground(image, plate.stock, clock)
   pause(clock)
   local unit = size.Y / bleed
   local pitch = math.max(unit * 0.0107, 5)
@@ -639,7 +646,7 @@ function Press.backdrop(plate, number, aspect, bleed, clock)
   end
   local narrow = aspect < 1
   local em = unit * (if narrow then 0.26 else 0.74) * (if number > 9 then 0.8 else 1)
-  local across = if narrow then 0 elseif number % 2 == 0 then 0.29 else -0.295
+  local across = if narrow then -0.27 elseif number % 2 == 0 then 0.29 else -0.295
   local baseline = if narrow then 0.955 else 0.065 + em / unit * 0.88
   numeral(
     image,
@@ -648,7 +655,8 @@ function Press.backdrop(plate, number, aspect, bleed, clock)
     middle.X + across * (size.X / bleed),
     middle.Y + (baseline - 0.5) * unit,
     em,
-    pitch
+    pitch,
+    clock
   )
   return image
 end
