@@ -37,6 +37,7 @@ node_modules/
 # The lab's own empty world is no private place
 !/web/baseplate.rbxlx
 !/examples/catch.rbxlx
+!/examples/offset.rbxlx
 !/scripts/fixtures/BananaPhysics.rbxlx
 !/parity/**/*.rbxl
 

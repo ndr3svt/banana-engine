@@ -99,7 +99,7 @@ Banana Engine covers part of Roblox.
 Some services, physics and assets behave differently from Studio, and [known differences](docs/differences.md) lists what has been measured.
 Test in Roblox Studio before you publish a game.
 
-## Example
+## Examples
 
 [Starbase](examples/starbase/README.md) launches a rocket and catches its booster with the tower, using ordinary Luau scripts and physics.
 
@@ -108,6 +108,12 @@ node examples/starbase/run.mjs
 ```
 
 Open [the launch site](http://127.0.0.1:4173/?play&nocore&nativeResolution&sharp&covered=stage&prepare=on) and press **R**, or [watch the film](https://github.com/Xget7/banana-engine/releases/tag/starbase-v).
+
+[Offset Me 3D](examples/offset/README.md) is a puzzle game in which three characters fall in three directions, printed in halftone inks by Luau.
+
+```sh
+node examples/offset/run.mjs
+```
 
 ## Contribute
 

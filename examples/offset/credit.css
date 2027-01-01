@@ -1,0 +1,33 @@
+html.fill,
+html.fill body {
+  background: #eceadf;
+}
+#joining:not([hidden]) {
+  background: #eceadf;
+}
+#joining > *,
+#hint,
+.fill #out {
+  display: none;
+}
+#credit {
+  position: fixed;
+  right: 14px;
+  bottom: 10px;
+  z-index: 3;
+  display: flex;
+  gap: 12px;
+  font:
+    500 11px / 1 system-ui,
+    sans-serif;
+}
+#credit a {
+  color: #1b1410;
+  opacity: 0.55;
+  text-decoration: none;
+}
+#credit a:hover,
+#credit a:focus-visible {
+  opacity: 1;
+  text-decoration: underline;
+}
