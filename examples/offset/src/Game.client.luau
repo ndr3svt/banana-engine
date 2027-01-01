@@ -1067,10 +1067,17 @@ local function frame(dt)
   retouch()
 end
 
-game_.dial = Dial.new(
-  Players.LocalPlayer:WaitForChild("PlayerGui"),
-  UserInputService.KeyboardEnabled or not UserInputService.TouchEnabled
-)
+local gui = Players.LocalPlayer:WaitForChild("PlayerGui")
+local blank = Instance.new("ScreenGui")
+blank.DisplayOrder = -1
+blank.IgnoreGuiInset = true
+local sheet = Instance.new("Frame")
+sheet.Size = UDim2.fromScale(1, 1)
+sheet.BorderSizePixel = 0
+sheet.BackgroundColor3 = Press.STOCK.morning[1]
+sheet.Parent = blank
+blank.Parent = gui
+game_.dial = Dial.new(gui, UserInputService.KeyboardEnabled or not UserInputService.TouchEnabled)
 Lighting.GlobalShadows = false
 Workspace.Gravity = 0
 for _, self in selves do
@@ -1078,3 +1085,4 @@ for _, self in selves do
 end
 RunService:BindToRenderStep("Offset", Enum.RenderPriority.Camera.Value + 1, frame)
 open(1)
+blank:Destroy()
